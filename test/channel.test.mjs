@@ -205,23 +205,58 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     // Exercise the public OAuth and SDK endpoint, not just the internal queue.
     const deniedMcp=await request(origin+'/mcp',{method:'POST',headers:{connection:'close'}});
     assert.equal(deniedMcp.status,401);await deniedMcp.text();
+    async function connectPublic(callback){
+      const registrationResponse=await request(origin+'/oauth/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({redirect_uris:[callback]})});
+      const registrationBody=await registrationResponse.text();
+      assert.equal(registrationResponse.status,201,'OAuth registration: '+registrationBody);
+      const registration=JSON.parse(registrationBody);
+      const verifier=crypto.randomBytes(40).toString('base64url'),params={client_id:registration.client_id,redirect_uri:registration.redirect_uris[0],response_type:'code',resource:origin+'/mcp',scope:'commander',state:'fixture',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
+      const html=await (await request(origin+'/oauth/authorize?'+new URLSearchParams(params))).text(),context=html.match(/name="context" value="([^"]+)"/)[1];
+      const consent=await request(origin+'/oauth/authorize',{method:'POST',redirect:'manual',headers:{origin},body:new URLSearchParams({context,password:ownerPassword})});assert.equal(consent.status,303);
+      const grant={grant_type:'authorization_code',client_id:registration.client_id,resource:origin+'/mcp',redirect_uri:params.redirect_uri,code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier};
+      const token=await (await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)})).json();
+      assert.ok(token.access_token);
+      const replay=await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)});
+      assert.equal(replay.status,400);await replay.text();
+      const client=new Client({name:'channel-public-test',version:'1'});
+      try{
+        await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token.access_token}}}));
+        return client;
+      }catch(error){await client.close();throw error;}
+    }
     phase='OAuth registration';
-    const registrationResponse=await request(origin+'/oauth/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect']})});
-    const registrationBody=await registrationResponse.text();
-    assert.equal(registrationResponse.status,201,'OAuth registration: '+registrationBody);
-    const registration=JSON.parse(registrationBody);
-    const verifier=crypto.randomBytes(40).toString('base64url'),params={client_id:registration.client_id,redirect_uri:registration.redirect_uris[0],response_type:'code',resource:origin+'/mcp',scope:'commander',state:'fixture',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
-    const html=await (await request(origin+'/oauth/authorize?'+new URLSearchParams(params))).text(),context=html.match(/name="context" value="([^"]+)"/)[1];
-    const consent=await request(origin+'/oauth/authorize',{method:'POST',redirect:'manual',headers:{origin},body:new URLSearchParams({context,password:ownerPassword})});assert.equal(consent.status,303);
-    const grant={grant_type:'authorization_code',client_id:registration.client_id,resource:origin+'/mcp',redirect_uri:params.redirect_uri,code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier};
-    const token=await (await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)})).json();
-    assert.ok(token.access_token);assert.equal((await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)})).status,400);
-    const publicClient=new Client({name:'channel-public-test',version:'1'});
-    await publicClient.connect(new StreamableHTTPClientTransport(new URL(origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token.access_token}}}));
-    try{assert.equal((await publicClient.listTools()).tools.length,36);
+    const publicClient=await connectPublic('https://chatgpt.com/connector_platform_oauth_redirect');
+    let claudeClient;
+    try{
+      assert.equal((await publicClient.listTools()).tools.length,36);
       const empty=await publicClient.callTool({name:'commander_connector_receipt',arguments:{callId:'not-dispatched'}});assert.equal(empty.structuredContent.state,'unknown');
-      const devices=await publicClient.callTool({name:'commander_devices',arguments:{}});assert.equal(devices.structuredContent.state,'completed');}
-    finally{await publicClient.close();}
+      const devices=await publicClient.callTool({name:'commander_devices',arguments:{}});assert.equal(devices.structuredContent.state,'completed');
+      phase='authorized edits from independent clients';
+      claudeClient=await connectPublic('https://claude.ai/api/mcp/auth_callback');
+      const call=(client,name,args)=>client.callTool({name:'commander_'+name,arguments:{device:'local',...args}});
+      const file=root+'/shared.txt',initial='status=draft\r\nkeep=unchanged\r\n';
+      const write=await call(publicClient,'write_file',{callId:'shared-create',path:file,content:initial});
+      assert.equal(write.isError,false);assert.equal(fs.readFileSync(file,'utf8'),initial);
+      fs.chmodSync(file,0o640);
+      const edit={callId:'shared-edit',file_path:file,old_string:'status=draft',new_string:'status=ready',expectedSha256:sha(initial)};
+      const firstEdit=await call(claudeClient,'edit_block',edit);
+      assert.equal(firstEdit.isError,false);
+      assert.deepEqual(await call(publicClient,'edit_block',edit),firstEdit);
+      const conflict=await call(publicClient,'edit_block',{...edit,new_string:'status=wrong'});
+      assert.equal(conflict.isError,true);assert.equal(conflict.structuredContent.code,'CALL_ID_CONFLICT');
+      const ready=initial.replace('status=draft','status=ready');
+      assert.equal(fs.readFileSync(file,'utf8'),ready);
+      const competing={...edit,old_string:'status=ready',expectedSha256:sha(ready)};
+      const outcomes=await Promise.all([
+        call(publicClient,'edit_block',{...competing,callId:'race-chatgpt',new_string:'status=chatgpt'}),
+        call(claudeClient,'edit_block',{...competing,callId:'race-claude',new_string:'status=claude'})
+      ]);
+      assert.equal(outcomes.filter(outcome=>!outcome.isError).length,1);
+      assert.match(outcomes.find(outcome=>outcome.isError).structuredContent.reason,/EDIT_SOURCE_CHANGED/);
+      const winner=outcomes[0].isError?'claude':'chatgpt';
+      assert.equal(fs.readFileSync(file,'utf8'),ready.replace('status=ready','status='+winner));
+      assert.equal(fs.statSync(file).mode&0o777,0o640);
+    }finally{await Promise.all([publicClient.close(),claudeClient?.close()]);}
     calls=0;
     phase='concurrent duplicates';
     const responses=await Promise.all(Array.from({length:8},()=>http('/invoke',first)));

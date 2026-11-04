@@ -8,6 +8,10 @@ All 154 local tests passed. The compatibility tests exercised OAuth, MCP initial
 
 After deployment, a fresh ChatGPT temporary conversation launched and collected batch `stress-8fa6c5rk` through the installed Commander app. The Mac journal matched both operations to the batch. All 16 distinct workers overlapped, all exited with code 0, and all 16 expected files matched their exact contents. The test used a temporary directory and deterministic shell workers.
 
+The ChatGPT app reported **Allow all actions**. A separate live conversation edited an existing fixture in place, created a directory and file, appended a line, renamed the file, and read it back. All six operations completed without an approval prompt. The Mac journal and filesystem confirmed the exact bytes, preserved CRLF line endings and mode `0640` on the edited file, and confirmed that the original name disappeared after the rename. The test touched only synthetic files.
+
+The local Cloudflare integration test authenticates independent MCP clients with the ChatGPT and Claude callback URLs against the real Worker, SQLite Durable Object, outbound agent, and stdio runtime. It verifies that both clients can write, an identical edit replay returns the original receipt, changed arguments with the same call ID are rejected, and two competing edits against the same file hash leave exactly one committed change. This exercises Claude's OAuth route through an SDK client. The live chat evidence is from ChatGPT.
+
 ## Connector 0.4.6 and runtime 1.6.0-rc.6
 
 Batch collection uses process state during the wait and reads outputs and verifies artifact hashes for the final snapshot. Batch cancellation addresses durable sessions directly and sends cancellation requests to independent workers concurrently. The connector drains jobs from a disconnected socket generation before announcing capacity again. It clears socket acknowledgements and waiters when their transport ends, reaps its MCP child on shutdown during initialization, and reuses the existing atomic write path for journal records. Stable call IDs and uncertain outcomes retain their previous semantics.
