@@ -1,5 +1,13 @@
 # Acceptance ledger
 
+## Connector 0.4.7 and runtime 1.6.0-rc.6
+
+On 4 November 2026, Netlify deployment `6aeb5440f6d9101125117e85`, Cloudflare deployment `c7c89f03-0cc2-4e3f-ba4b-f23563075456`, and the Mac agent ran connector 0.4.7 from `e4222b745a7cd6e8676e43138e784ec76b6e8713`. Both hosted health endpoints reported source digest `9ca2172e2fa57e442a660757954690357e694f6eaa3e855163260dc6bda2c2c2`. The Mac reported that the local server and relay were ready. Its previous connector release was retired after live verification.
+
+All 154 local tests passed. The compatibility tests exercised OAuth, MCP initialization, and tool discovery for the ChatGPT callback, Claude callback, loopback clients, and an explicitly configured HTTPS callback. The live hosted probe returned HTTP 201 for Claude-shaped registration and HTTP 200 for consent, and rejected a lookalike redirect with HTTP 400. A signed-in Claude session through the hosted connector remains unverified.
+
+After deployment, a fresh ChatGPT temporary conversation launched and collected batch `stress-8fa6c5rk` through the installed Commander app. The Mac journal matched both operations to the batch. All 16 distinct workers overlapped, all exited with code 0, and all 16 expected files matched their exact contents. The test used a temporary directory and deterministic shell workers.
+
 ## Connector 0.4.6 and runtime 1.6.0-rc.6
 
 Batch collection uses process state during the wait and reads outputs and verifies artifact hashes for the final snapshot. Batch cancellation addresses durable sessions directly and sends cancellation requests to independent workers concurrently. The connector drains jobs from a disconnected socket generation before announcing capacity again. It clears socket acknowledgements and waiters when their transport ends, reaps its MCP child on shutdown during initialization, and reuses the existing atomic write path for journal records. Stable call IDs and uncertain outcomes retain their previous semantics.
