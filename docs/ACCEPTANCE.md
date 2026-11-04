@@ -8,7 +8,7 @@ A seven-pair local microbenchmark used four completed workers with 16 MiB hashed
 
 On 4 November 2026, the existing ChatGPT-facing Netlify site and its Mac agent were upgraded to 0.4.6 from commit `7c9fb47438e22ee7a3e025fa1659b34994be90d8`. Netlify deploy `6aeb4f484063b8f410119517` reported connector digest `22561a5dd01231da91612f80981b0b3bf839a2800d729d45f34fc33e73671c24` and retained the existing OAuth issuer and resource URL. The Mac logged the rc.6 MCP startup and relay ready acknowledgement, then two live operations completed with matching journal identities. The older Mac release was retired after that check.
 
-The existing Cloudflare channel Worker handled the live operations. Its control-plane session expired and the Worker code was not upgraded. This release remains an evaluation candidate for hosted throughput and unattended ChatGPT acceptance.
+Later that day, Cloudflare deployment `a820d9e7-b6f6-41f2-90ff-99596c4aff86` routed 100% of traffic to Worker version `f1290a03-77a1-48e0-a511-899a853298f4`. Both public health endpoints reported the same 0.4.6 digest. After the relay cutover, a production process launch and output read matched the same durable session and recorded exit code 0. The existing Mac agent stayed connected. This evidence covers live production traffic. A separate fresh ChatGPT conversation and hosted throughput comparison were not run.
 
 ## Candidate 1.6.0-rc.5: first real Claude conversation and Claude Desktop host parity
 
