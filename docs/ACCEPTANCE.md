@@ -6,7 +6,9 @@ Batch collection uses process state during the wait and reads outputs and verifi
 
 A seven-pair local microbenchmark used four completed workers with 16 MiB hashed artifacts and a fifth session that remained running for 450 ms. Median artifact reads fell from 36 to 4, bytes read from 576 MiB to 64 MiB, collection CPU from 420 ms to 63 ms, and elapsed collection time from 564 ms to 525 ms. Each result verified the four hashes. This measures local collection with synthetic session records.
 
-The connector remains an evaluation candidate. Live ChatGPT and hosted throughput acceptance require a deployment bound to this source.
+On 4 November 2026, the existing ChatGPT-facing Netlify site and its Mac agent were upgraded to 0.4.6 from commit `7c9fb47438e22ee7a3e025fa1659b34994be90d8`. Netlify deploy `6aeb4f484063b8f410119517` reported connector digest `22561a5dd01231da91612f80981b0b3bf839a2800d729d45f34fc33e73671c24` and retained the existing OAuth issuer and resource URL. The Mac logged the rc.6 MCP startup and relay ready acknowledgement, then two live operations completed with matching journal identities. The older Mac release was retired after that check.
+
+The existing Cloudflare channel Worker handled the live operations. Its control-plane session expired and the Worker code was not upgraded. This release remains an evaluation candidate for hosted throughput and unattended ChatGPT acceptance.
 
 ## Candidate 1.6.0-rc.5: first real Claude conversation and Claude Desktop host parity
 
