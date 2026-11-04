@@ -14,5 +14,5 @@ export function netlifyHandler(req,env){
     legacyReceipt:createQueue({store,catalog}).receipt});
   return createHandler({origin:env('CONNECTOR_ORIGIN'),secret:env('CONNECTOR_SECRET'),
     ownerPasswordHash:env('CONNECTOR_OWNER_PASSWORD_HASH'),agentToken:env('CONNECTOR_AGENT_TOKEN'),
-    store,catalog,buildInfo,queueOverride})(req);
+    store,catalog,buildInfo,queueOverride,extraRedirects:env('CONNECTOR_OAUTH_REDIRECT_URIS')})(req);
 }

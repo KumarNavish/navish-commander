@@ -87,6 +87,7 @@ export class CommanderChannel extends DurableObject {
     const path=new URL(req.url).pathname;
     if(PUBLIC_PATHS.has(path))return createHandler({origin:this.env.CONNECTOR_ORIGIN,secret:this.env.CONNECTOR_SECRET,
       ownerPasswordHash:this.env.CONNECTOR_OWNER_PASSWORD_HASH,agentToken:this.env.AGENT_TOKEN,store:this.authStore,catalog,buildInfo:build,
+      extraRedirects:this.env.CONNECTOR_OAUTH_REDIRECT_URIS,
       queueOverride:{receipt:async id=>this.receipt(id),invoke:async(name,args)=>{
         const tool=catalog.tools.find(t=>t.name===name);if(!tool)throw Error('UNKNOWN_TOOL');
         const mutating=tool.annotations?.readOnlyHint!==true;

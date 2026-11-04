@@ -4,6 +4,12 @@ The optional HTTPS connector exposes the same ten Commander tools plus a connect
 
 This is a single-owner installation, not a multi-tenant public service. Anyone may use the source to deploy their own installation. Never distribute your installation password, agent token, signing secret, or authenticated endpoint access to other users.
 
+## Connect an MCP client
+
+Use the same `https://YOUR-HOST/mcp` URL for ChatGPT, Claude, and other clients that support Streamable HTTP and OAuth dynamic client registration. In Claude, add a custom connector and select **Register automatically** when asked how to identify the OAuth client. Sign in on Commander's owner consent page. Desktop clients can also use the existing local stdio entry point when they run on the Mac.
+
+Commander accepts its existing ChatGPT callbacks, Claude's exact hosted callback, and HTTP loopback callbacks with explicit ports for native clients. For another hosted client, set `CONNECTOR_OAUTH_REDIRECT_URIS` to a JSON array of its exact HTTPS callback URLs on the service that hosts the OAuth endpoints. Each authorization and exchange uses the exact URI registered by that client. The owner password and PKCE S256 apply to every client. Use distinct call IDs for distinct intents across clients, and retain the original ID after an uncertain response.
+
 ## Cost and availability
 
 No model API key, new model subscription, paid tunnel, or paid hosting is required. The verified personal installation uses existing **legacy Netlify Free** and **Cloudflare Workers Free ($0)** accounts and the user's existing ChatGPT subscription. Both verified free plans stop operations at their limits rather than charging overages. Other accounts and future plans may differ: confirm the selected plan and its billing controls before deployment. Never enable paid capacity or automatic credit purchases to recover a paused site.
@@ -39,7 +45,7 @@ OAuth and SDK processing execute within the Durable Object. The outer Worker onl
 4. Add the four values from the private `relay.env` to that site's **production** environment. Mark `CONNECTOR_SECRET`, `CONNECTOR_OWNER_PASSWORD_HASH`, and `CONNECTOR_AGENT_TOKEN` secret. They must be available to both functions and edge functions. Do not commit the file or paste it into a chat. Verify that the variables actually persisted; a CLI exit status alone is insufficient.
 5. From the repository root, deploy with `npx --yes netlify-cli@27.8.0 deploy --prod --context production --site YOUR_SITE_ID`. The root `netlify.toml` defines the static page, MCP/OAuth function, and authenticated edge poll. Check `/health` and both OAuth metadata endpoints; unauthenticated `/mcp` and `/agent/poll` must reject access.
 6. On macOS, run `node connector/install-agent.mjs`. It pins the current source and installed dependencies, writes its own LaunchAgent, and records the source hash. It refuses to replace a loaded agent. On another supported host, run `node connector/agent.mjs /absolute/path/to/agent.json` under a suitable process manager.
-7. In ChatGPT, enable developer mode where available, open **Plugins**, choose **Create app**, and use `https://YOUR-SITE.netlify.app/mcp`, OAuth, and scope `commander`. Sign in using the password in your private `owner.json`. Refresh the app's actions after connecting; 34 tools should appear. The current callback allowlist supports ChatGPT. Claude uses the separately documented local MCP plugin.
+7. Connect a compatible MCP client to `https://YOUR-SITE.netlify.app/mcp` using the instructions above. In ChatGPT, use the same OAuth issuer and scope `commander` if you already have an app. Claude can also use the separately documented local MCP plugin.
 8. Test a fresh chat with a read-only random fixture whose contents are not included in the prompt. Verify the actual file independently. Then test authorized writes and workers according to the app's selected permission mode. Do not label protocol-only tests as a successful chat conversation.
 
 See OpenAI's [connection guide](https://developers.openai.com/plugins/deploy/connect-chatgpt) and [OAuth requirements](https://developers.openai.com/plugins/build/auth). A personal developer app does not imply directory approval or availability to every account.

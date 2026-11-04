@@ -21,14 +21,50 @@ class Store {
   async list({prefix}){return {blobs:[...this.data.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key}))};}
 }
 function lab(){const store=new Store(),origin='https://commander.example',secret=crypto.randomBytes(32).toString('hex'),password=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex');return {store,origin,secret,password,ownerPasswordHash:sha(password),agentToken,catalog};}
-async function login(c){
-  const a=createAuth(c),client=a.register({redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect'],token_endpoint_auth_method:'none'});
+async function login(c,callback='https://chatgpt.com/connector_platform_oauth_redirect',legacy=false){
+  const a=createAuth(c),client=a.register({redirect_uris:[callback],token_endpoint_auth_method:'none'});
   const verifier=crypto.randomBytes(40).toString('base64url');
   const params={client_id:client.client_id,redirect_uri:client.redirect_uris[0],response_type:'code',resource:c.origin+'/mcp',scope:'commander',state:'state',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
+  if(legacy){delete params.scope;delete params.resource;}
   const context=a.authorize(params),redirect=new URL(a.consent(context,c.password));
   const exchange={grant_type:'authorization_code',resource:params.resource,client_id:client.client_id,redirect_uri:params.redirect_uri,code:redirect.searchParams.get('code'),code_verifier:verifier};
   const token=await a.token(exchange);return {a,params,context,exchange,token,redirect};
 }
+test('Claude, native loopback and owner-configured clients share the authenticated MCP catalog',async()=>{
+  const custom='https://agent.example/oauth/callback';
+  const c={...lab(),extraRedirects:JSON.stringify([custom])};
+  const handle=createHandler(c);
+  const redirects=['https://claude.ai/api/mcp/auth_callback','http://127.0.0.1:49321/callback','http://[::1]:49322/callback',custom];
+  for(const callback of redirects){
+    const {a,params,token,redirect}=await login(c,callback,true);
+    assert.equal(redirect.origin,new URL(callback).origin);
+    assert.equal(a.access('Bearer '+token.access_token).aud,c.origin+'/mcp');
+    const consent=await handle(new Request(c.origin+'/oauth/authorize?'+new URLSearchParams(params)));
+    assert.equal(consent.status,200);
+    assert.ok(consent.headers.get('content-security-policy').includes(`form-action 'self' ${redirect.origin};`));
+    const unauthorizedOrigin=await handle(new Request(c.origin+'/mcp',{method:'POST',
+      headers:{authorization:'Bearer '+token.access_token,origin:'https://other.example'},body:'{}'}));
+    assert.equal(unauthorizedOrigin.status,403);
+    const client=new Client({name:'independent-mcp-fixture',version:'1'});
+    try{
+      await client.connect(new StreamableHTTPClientTransport(new URL(c.origin+'/mcp'),{
+        requestInit:{headers:{authorization:'Bearer '+token.access_token,origin:redirect.origin}},
+        fetch:(url,init)=>handle(new Request(url,init))
+      }));
+      assert.equal((await client.listTools()).tools.length,36);
+    }finally{await client.close();}
+  }
+  const a=createAuth(c);
+  for(const callback of ['https://claude.ai/other','https://claude.ai.evil.example/api/mcp/auth_callback',
+    'http://127.1:49152/callback','http://127.0.0.1/callback','http://localhost:49152/callback?next=x',
+    'https://agent.example/oauth/other','https://chatgpt.com@elsewhere.example/connector_platform_oauth_redirect']){
+    assert.throws(()=>a.register({redirect_uris:[callback]}),/INVALID_REDIRECT_URI/);
+  }
+  const {params,token}=await login(c,redirects[0]);
+  assert.throws(()=>a.authorize({...params,redirect_uri:redirects[1]}),/INVALID_AUTHORIZATION_REQUEST/);
+  const refresh=await a.token({grant_type:'refresh_token',client_id:params.client_id,refresh_token:token.refresh_token});
+  assert.equal(a.access('Bearer '+refresh.access_token).aud,c.origin+'/mcp');
+});
 test('private connector OAuth binds owner, PKCE, redirect, resource and one-time code',async()=>{
   const c=lab(),r=await login(c);
   assert.equal(r.redirect.searchParams.get('iss'),c.origin);
