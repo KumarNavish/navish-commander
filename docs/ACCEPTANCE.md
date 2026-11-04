@@ -12,6 +12,8 @@ The ChatGPT app reported **Allow all actions**. A separate live conversation edi
 
 The local Cloudflare integration test authenticates independent MCP clients with the ChatGPT and Claude callback URLs against the real Worker, SQLite Durable Object, outbound agent, and stdio runtime. It verifies that both clients can write, an identical edit replay returns the original receipt, changed arguments with the same call ID are rejected, and two competing edits against the same file hash leave exactly one committed change. This exercises Claude's OAuth route through an SDK client. The live chat evidence is from ChatGPT.
 
+The signed-in Claude Code browser account subsequently completed owner OAuth against the hosted connector. Claude listed 36 tools and showed Commander enabled in the new cloud session composer. The existing cloud sessions were left untouched. No prompt was sent from the new composer, so cloud tool execution was outside this check.
+
 ## Connector 0.4.6 and runtime 1.6.0-rc.6
 
 Batch collection uses process state during the wait and reads outputs and verifies artifact hashes for the final snapshot. Batch cancellation addresses durable sessions directly and sends cancellation requests to independent workers concurrently. The connector drains jobs from a disconnected socket generation before announcing capacity again. It clears socket acknowledgements and waiters when their transport ends, reaps its MCP child on shutdown during initialization, and reuses the existing atomic write path for journal records. Stable call IDs and uncertain outcomes retain their previous semantics.
