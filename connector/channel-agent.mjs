@@ -15,7 +15,7 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,We
       await new Promise((resolve,reject)=>{
         const ws=new WebSocketImpl(origin.replace(/^https:/,'wss:')+'/agent',['navish-agent','token.'+token]);
         const acks=new Map();
-        let lastSeen=Date.now(),lastPing=0,opened=false,settled=false;
+        let lastSeen=Date.now(),lastPing=0,opened=false,ready=false,settled=false;
         const settle=()=>{
           if(settled)return;
           settled=true;
@@ -62,7 +62,11 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,We
           lastSeen=Date.now();
           let message;
           try{message=JSON.parse(event.data);}catch{disconnect();return;}
-          if(message?.type==='ready'){backoff=1000;return;}
+          if(message?.type==='ready'){
+            if(!ready){ready=true;log(JSON.stringify({event:'channel-ready'}));}
+            backoff=1000;
+            return;
+          }
           if(message?.type==='ack'){acks.get(message.id)?.resolve();return;}
           if(message?.type!=='job'||stopped())return;
           const job=message.job;

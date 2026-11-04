@@ -41,7 +41,12 @@ async function openLocalServer(){
     const c=new Client({name:'navish-private-connector-agent',version:'1.0.0'});
     const t=new OwnedStdioTransport({command:process.execPath,args:[config.server],env:process.env,stderr:'pipe'});
     t.stderr?.resume();
-    try{await c.connect(t,{timeout:120000,signal:shutdown.signal});c.onclose=()=>{if(client===c)client=null;};return c;}
+    try{
+      await c.connect(t,{timeout:120000,signal:shutdown.signal});
+      c.onclose=()=>{if(client===c)client=null;};
+      console.error(JSON.stringify({event:'local-server-ready',runtimeVersion:c.getServerVersion()?.version??null}));
+      return c;
+    }
     catch(e){
       try{await t.close();}catch{}
       if(stopped())break;
