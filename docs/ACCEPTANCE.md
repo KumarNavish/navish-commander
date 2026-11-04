@@ -1,5 +1,13 @@
 # Acceptance ledger
 
+## Connector 0.4.6 and runtime 1.6.0-rc.6
+
+Batch collection uses process state during the wait and reads outputs and verifies artifact hashes for the final snapshot. Batch cancellation addresses durable sessions directly and sends cancellation requests to independent workers concurrently. The connector drains jobs from a disconnected socket generation before announcing capacity again. It clears socket acknowledgements and waiters when their transport ends, reaps its MCP child on shutdown during initialization, and reuses the existing atomic write path for journal records. Stable call IDs and uncertain outcomes retain their previous semantics.
+
+A seven-pair local microbenchmark used four completed workers with 16 MiB hashed artifacts and a fifth session that remained running for 450 ms. Median artifact reads fell from 36 to 4, bytes read from 576 MiB to 64 MiB, collection CPU from 420 ms to 63 ms, and elapsed collection time from 564 ms to 525 ms. Each result verified the four hashes. This measures local collection with synthetic session records.
+
+The connector remains an evaluation candidate. Live ChatGPT and hosted throughput acceptance require a deployment bound to this source.
+
 ## Candidate 1.6.0-rc.5: first real Claude conversation and Claude Desktop host parity
 
 On 21 September 2026 the installed 1.6.0-rc.4 extension was exercised from an actual Claude conversation (Claude Code inside the Claude desktop app, sharing the extension server) side by side with the hosted RDC service on the same Mac. Text reads, writes, edits, moves, metadata, URL reads, DOCX/XLSX/PDF round trips in both directions, the PTY REPL and the Ego Lite browser workflow (example.com opened, `h1` extracted and verified in 2.9 s) all worked. Two defects were reproduced in that host: every pipe worker, batch and search failed as `PROCESS_LAUNCH_OUTCOME_UNCERTAIN` within 70 ms because Claude Desktop runs the extension as an Electron utility process whose `process.execPath` is the Claude binary (identical code passes in 163 ms under system Node), and `commander_list_sessions` took 7–19 s because every one of 1,683 session records was read for a `limit: 3` request. An XLSX write interrupted by an app quit was correctly recorded `uncertain` and quarantined its file, but the only release path was the `navish reconcile` CLI, so batches in that directory stayed `RESOURCE_QUARANTINED` from chat. Document calls in that host also paid several seconds of module loading on first use (ExcelJS 4.3 s versus 0.28 s under system Node).

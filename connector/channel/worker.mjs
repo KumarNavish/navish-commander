@@ -70,10 +70,11 @@ export class CommanderChannel extends DurableObject {
   async dispatch(){
     const ws=this.agent();if(!ws)return;
     const a=ws.deserializeAttachment();
-    const rows=this.ctx.storage.sql.exec('SELECT * FROM jobs WHERE response IS NULL ORDER BY created LIMIT 32').toArray();
+    const slots=4-a.inflight.length;
+    if(slots<=0)return;
+    const exclusion=a.inflight.length?' AND id NOT IN ('+a.inflight.map(()=>'?').join(',')+')':'';
+    const rows=this.ctx.storage.sql.exec('SELECT id,job FROM jobs WHERE response IS NULL'+exclusion+' ORDER BY created LIMIT ?',...a.inflight,slots).toArray();
     for(const row of rows){
-      if(a.inflight.includes(row.id))continue;
-      if(a.inflight.length>=4)break;
       const job=JSON.parse(row.job);
       // Expiry is decided by the local journal: a previously executed request
       // can have a retained result even after its initial dispatch deadline.
@@ -92,7 +93,7 @@ export class CommanderChannel extends DurableObject {
         if(mutating&&!CALL.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
         const id=await sha(mutating?'mutation:'+args.callId:crypto.randomUUID()),now=Date.now();
         const job={id,name,args,mutating,fingerprint:await sha(canonical({name,args})),createdAt:now,expiresAt:now+600000};
-        const response=await this.fetch(new Request('https://channel.internal/invoke',{method:'POST',body:JSON.stringify(job)}));
+        const response=await this.fetch(new Request('https://channel.internal/invoke',{method:'POST',body:JSON.stringify(job),signal:req.signal}));
         if(!response.ok)throw Error('CHANNEL_RESPONSE_NOT_OBSERVED');return response.json();
       }}})(req);
     if(path==='/agent'){
@@ -122,14 +123,20 @@ export class CommanderChannel extends DurableObject {
       await this.ctx.storage.sync();
       let timer,resolve;
       const pending=new Promise(r=>resolve=r);
+      const releaseWait=()=>resolve();
       const set=this.waiters.get(b.id)??new Set();set.add(resolve);this.waiters.set(b.id,set);
+      req.signal.addEventListener('abort',releaseWait,{once:true});
       try{
         // Check again after the storage await: an earlier execution can finish.
         row=this.row(b.id);if(row.response)return json(JSON.parse(row.response));
         await this.dispatch();
-        timer=setTimeout(()=>resolve(this.receipt(b.id)),25000);
-        return json(await pending);
-      }finally{clearTimeout(timer);set.delete(resolve);if(!set.size)this.waiters.delete(b.id);}
+        if(req.signal.aborted)releaseWait();
+        timer=setTimeout(releaseWait,25000);
+        return json((await pending)??this.receipt(b.id));
+      }finally{
+        clearTimeout(timer);req.signal.removeEventListener('abort',releaseWait);
+        set.delete(resolve);if(!set.size&&this.waiters.get(b.id)===set)this.waiters.delete(b.id);
+      }
     }catch{return json({error:'CHANNEL_REQUEST_NOT_OBSERVED'},503);}
   }
   async webSocketMessage(ws,message){

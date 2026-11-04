@@ -2,13 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {canonical,toolResult} from './queue.mjs';
 import {sha} from './auth.mjs';
+import {atomicWrite} from '../runtime/app/src/util.mjs';
 
 function save(file,value){
-  const tmp=file+'.tmp-'+process.pid;
-  const fd=fs.openSync(tmp,'w',0o600);
-  try{fs.writeFileSync(fd,JSON.stringify(value));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-  fs.renameSync(tmp,file);
-  const dir=fs.openSync(path.dirname(file),'r');try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}
+  atomicWrite(file,JSON.stringify(value));
 }
 function correlate(job,response){
   let value=response?.structuredContent;

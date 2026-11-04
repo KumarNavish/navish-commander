@@ -58,6 +58,34 @@ test('mixed pipe and PTY batches retain exact effects on repeated launch',async(
   assert.equal((await agentBatchStartTool({batchId:'mixed',workers},P)).reused,true);
   for(const transport of ['pipe','pty'])assert.equal(fs.readFileSync(path.join(home,transport+'-effect'),'utf8'),'once');
 });
+test('waiting for a batch hashes a completed worker artifact only for the returned snapshot',async()=>{
+  const {home,P}=setup(),artifact=path.join(fs.realpathSync(home),'artifact');
+  const workers=[
+    {id:'fast',transport:'pipe',cwd:home,command:'printf abc > artifact',startTimeoutMs:0,
+      artifacts:[{path:'artifact',sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}]},
+    {id:'slow',transport:'pipe',cwd:home,command:'while [ ! -f release ]; do sleep 0.02; done',startTimeoutMs:0}
+  ];
+  const started=await agentBatchStartTool({batchId:'artifact-once',workers},P);
+  let reads=0;
+  const read=fs.readFileSync;
+  try{
+    await done(started.workers[0].sessionId,P);
+    fs.readFileSync=(file,...args)=>{if(file===artifact)reads++;return read(file,...args);};
+    const collect=agentBatchCollectTool({batchId:'artifact-once',wait_ms:5000},P);
+    await pause(130);
+    assert.equal(reads,0);
+    fs.writeFileSync(path.join(home,'release'),'');
+    const observed=await collect;
+    assert.equal(observed.state,'completed');
+    assert.equal(observed.workers[0].artifacts[0].ok,true);
+    assert.equal(reads,1);
+  }finally{
+    fs.readFileSync=read;
+    fs.writeFileSync(path.join(home,'release'),'');
+    await done(started.workers[1].sessionId,P);
+    fs.rmSync(home,{recursive:true,force:true});
+  }
+});
 test('lost supervisor acknowledgement never falls back to signalling a stale PID',async()=>{
   const {home,P}=setup();
   const innocent=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});

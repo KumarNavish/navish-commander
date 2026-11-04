@@ -108,6 +108,51 @@ test('graceful stop does not require a WebSocket close event',async()=>{
   }finally{clearTimeout(cleanup);}
 });
 
+test('a disconnected generation drains before accepting more jobs and never sends to the new socket',async()=>{
+  const shutdown=new AbortController(),sockets=[],uploads=[];
+  let release,started,finished;
+  const running=new Promise(resolve=>{release=resolve;});
+  const firstStarted=new Promise(resolve=>{started=resolve;});
+  const secondFinished=new Promise(resolve=>{finished=resolve;});
+  class Socket extends EventTarget {
+    readyState=0;
+    constructor(){
+      super();sockets.push(this);
+      queueMicrotask(()=>{this.readyState=1;this.dispatchEvent(new Event('open'));});
+    }
+    send(raw){
+      const message=JSON.parse(raw);
+      if(message.type==='ready'){
+        this.message({type:'ready'});
+        this.message({type:'job',job:{id:sockets.length===1?'old':'new'}});
+      }
+      if(message.type==='result'){
+        uploads.push(message.id);
+        this.message({type:'ack',id:message.id});
+      }
+    }
+    message(value){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(value)}));}
+    close(){this.readyState=3;this.dispatchEvent(new Event('close'));}
+  }
+  const agent=runChannelAgent({origin:'https://channel.example',token:'t'.repeat(64),WebSocketImpl:Socket,
+    stopped:()=>shutdown.signal.aborted,signal:shutdown.signal,log:()=>{},
+    executeJob:async(job,upload)=>{
+      if(job.id==='old'){started();await running;}
+      await upload({id:job.id,fingerprint:'fixture',response:toolResult({state:'completed'})});
+      if(job.id==='new')finished();
+    }});
+  const deadline=setTimeout(()=>{shutdown.abort();started();finished();},6000);
+  try{
+    await firstStarted;
+    sockets[0].close();
+    await delay(1200);
+    assert.equal(sockets.length,1);
+    release();
+    await secondFinished;
+    assert.deepEqual(uploads,['new']);
+  }finally{clearTimeout(deadline);release();shutdown.abort();await agent;}
+});
+
 test('real SQLite Durable Object and outbound agent reconcile duplicates, reconnect, failed workers and restart', {timeout:120000}, async(t)=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'navish-channel-'));
   fs.mkdirSync(root+'/journal');
