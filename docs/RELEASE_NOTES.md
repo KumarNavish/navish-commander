@@ -7,6 +7,8 @@ Measured on the owner's Mac before this change (last 4,000 calls in two days): 8
 - A non-zero exit code is a completed call with that exit code, no longer a tool error.
 - `device` defaults to `local`; `~` paths work; several edits of one file go in one call; parts of several files go in one call; search and batches return their results in the same call; a wrong path is answered with the closest existing name.
 - The relay sends up to 24 calls at the same time (4 before), reads first. Stored replies of finished reads are deleted after one day. Records of mutations are kept.
+- The faster search from the December work found nothing below a hidden folder such as `~/.local` or `~/.gemini`, and still reported `completed`. The first installation on the owner's Mac showed it. rg now starts inside the search folder, and a test compares it with the JavaScript scanner on 24 cases.
+- After a new Worker is published, the Mac connector keeps the old limit of four until it connects again. Run `node connector/update-agent.mjs` after the first publication of 0.5.0.
 - The LaunchAgent runs as `Interactive`. A background LaunchAgent puts every command it starts on the efficiency cores: the same loop took 1.96 s against 0.46 s in the normal class. Workers run at nice 5. An owner's own load guard keeps its effect, because it acts on the shells and processes themselves.
 - Historical rc.1 job tools are hidden unless `NAVISH_HISTORICAL_JOBS=1`. The local catalog has 32 tools and 26,000 characters (35 and 39,800 before).
 - `connector/update-agent.mjs` replaces a running connector and goes back by itself if the new one does not connect.

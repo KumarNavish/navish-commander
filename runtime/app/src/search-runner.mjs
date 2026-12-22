@@ -66,19 +66,22 @@ function runWithRg(rgBin,dir,q){
     if(!q.includeHidden){
       globArgs.push('--glob','!.*','--glob','!**/.*/**');
     }
-    const baseArgs=['--no-ignore','--sort','path'];
+    // rg applies globs to paths below its working folder. Start it in the search folder, or a hidden folder above it
+    // (~/.local, ~/.gemini) would count as hidden content and every search there would find nothing.
+    const isDirectory=fs.statSync(q.path).isDirectory(),base=isDirectory?q.path:path.dirname(q.path),target=isDirectory?'.':'./'+path.basename(q.path);
+    const baseArgs=['--no-config','--no-ignore','--sort','path'];
     if(q.includeHidden)baseArgs.push('--hidden');
     let args;
     if(q.searchType==='files'){
-      args=['--files',...baseArgs,...globArgs,'--',q.path];
+      args=['--files',...baseArgs,...globArgs,'--',target];
     }else{
       args=['--json',...baseArgs,'--max-filesize','16M',...globArgs];
       if(q.literalSearch)args.push('-F');
       if(q.ignoreCase)args.push('-i');
       if(q.contextLines>0)args.push('-C',String(q.contextLines));
-      args.push('--',q.pattern,q.path);
+      args.push('--',q.pattern,target);
     }
-    const child=spawn(rgBin,args,{stdio:['ignore','pipe','pipe']});
+    const child=spawn(rgBin,args,{cwd:base,stdio:['ignore','pipe','pipe']});
     const done=(summary,fallback=false)=>{
       if(settled)return;
       settled=true;
@@ -127,7 +130,7 @@ function runWithRg(rgBin,dir,q){
         buf=buf.slice(nl+1);
         if(!line)continue;
         if(q.searchType==='files'){
-          const filePath=path.isAbsolute(line)?line:path.resolve(q.path,line);
+          const filePath=path.resolve(base,line);
           if(!q.includeHidden&&hasHiddenSegment(q.path,filePath))continue;
           scannedFiles++;
           if(matchText(path.relative(q.path,filePath)||path.basename(filePath))){
@@ -139,7 +142,7 @@ function runWithRg(rgBin,dir,q){
         try{msg=JSON.parse(line);}catch{continue;}
         if(msg.type==='begin'){
           const p=decodeRgText(msg.data?.path);
-          const abs=path.isAbsolute(p)?p:path.resolve(q.path,p);
+          const abs=path.resolve(base,p);
           if(!q.includeHidden&&hasHiddenSegment(q.path,abs)){currentFile=null;fileLines.clear();fileMatches=[];continue;}
           currentFile=abs;
           fileLines.clear();fileMatches=[];

@@ -125,6 +125,32 @@ test('a search returns its results in the same call',async()=>{
     assert.match(r,/x\.txt\n {2}1- one\n {2}2: Two\n {2}3- three\n {2}…\n {2}6- six\n {2}7: seven two$/);
   }finally{await l.close();}
 });
+test('a search below a hidden folder finds the same as a search elsewhere, with and without the fast scanner',async()=>{
+  const l=await lab();
+  try{
+    const seen=[];
+    for(const top of ['plain','.hidden/deep']){
+      const root=path.join(l.root,top,'p');
+      for(const [name,text] of [['a.js','needle 1'],['src/b.js','x\nneedle 2'],['src/lib/c.mjs','needle 3'],['src/lib/d.txt','needle 4'],['.secret/e.js','needle 5'],['.f.js','needle 6'],['src/.git/g.js','needle 7'],['node_modules/h.js','needle 8'],['src/we ird [1].js','needle 9']]){
+        fs.mkdirSync(path.dirname(path.join(root,name)),{recursive:true});fs.writeFileSync(path.join(root,name),text+'\n');
+      }
+      for(const [searchType,pattern] of [['content','needle'],['files','[a-z]']])for(const filePattern of [undefined,'*.js','*.js|*.txt'])for(const includeHidden of [false,true]){
+        const found=[];
+        // An empty lookahead changes nothing except that the slower JavaScript scanner does the work.
+        for(const suffix of ['','(?=)']){
+          const r=await l.raw('start_search',{path:root,pattern:pattern+suffix,searchType,includeHidden,contextLines:0,length:500,...(filePattern?{filePattern}:{})},true);
+          const text=r.content[0].text;assert.equal(header(text).state,'completed');
+          found.push(body(text).split('\n').filter(x=>x.startsWith(root)).map(x=>x.slice(root.length+1)).sort());
+        }
+        assert.deepEqual(found[0],found[1],JSON.stringify({top,searchType,filePattern,includeHidden}));
+        assert.ok(found[0].length>=3);seen.push(found[0].join());
+      }
+      const one=await l.read('start_search',{path:path.join(root,'src/b.js'),pattern:'needle',searchType:'content'});assert.equal(header(one).total,1);assert.match(one,/src\/b\.js\n/);
+      const deep=await l.read('start_search',{path:root,pattern:'needle',searchType:'content',filePattern:'src/**/*.mjs'});assert.equal(header(deep).total,1);
+    }
+    assert.deepEqual(seen.slice(0,seen.length/2),seen.slice(seen.length/2));
+  }finally{await l.close();}
+});
 test('a batch waits for all workers and shows each result',async()=>{
   const l=await lab();
   try{
