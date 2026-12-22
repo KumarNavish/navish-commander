@@ -92,6 +92,10 @@ Use `launchctl print gui/$(id -u)/io.navish.commander.personal-connector` to ins
 
 From 0.5.0, `node connector/update-agent.mjs` does this change-over in one step, also when it is started through Commander itself. It copies the checkout to a new release folder, starts the new server once against throwaway state, and lets a separate one-time LaunchAgent replace the connector. If the relay does not accept the new connector within 90 seconds, the previous configuration and LaunchAgent are restored. The outcome is in `~/.local/share/navish-chatgpt-connector/last-update.json`; `current` in the same folder points to the release in use. The older release folders are kept, so a manual step back is possible.
 
+Local MCP clients on the same Mac (Claude Code, Antigravity and others) can start `current/src/server.mjs` with Node, for example through a small `~/.local/bin/navish-mcp` script. They then follow each update by themselves at their next start.
+
+`node connector/publish.mjs` publishes the hosted part: the Cloudflare Worker, then the optional Netlify front door. It opens the Cloudflare sign-in when the saved one has expired, checks that `/health` reports the source of this checkout, and prints how to go back if it does not.
+
 To revoke execution access, stop this agent first and disconnect the ChatGPT app. Rotate the cloud signing secret to invalidate all access and refresh tokens, and rotate the agent token in both the cloud environment and local configuration. Redeploy, then reconnect only the intended client. Disconnecting a client alone is not a server-side revocation endpoint. Reconcile queued operations before restarting; preserve uncertain records.
 
 No installation or recovery step should change a billing plan, buy a model reset, disable client safety review, or replace an unrelated Commander controller.

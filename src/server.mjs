@@ -28,6 +28,7 @@ const device = z.string().min(1).max(120).default('local');
 const mutation = {device, callId:id.describe('New ID per action. Repeat one only after a lost reply; it never runs twice.')};
 // Programs that parse results (the hosted agent, the tests) ask for JSON. Models get short text.
 const STRUCTURED=process.env.NAVISH_RESULT_FORMAT==='structured';
+delete process.env.NAVISH_RESULT_FORMAT; // meant for this process only, not for the commands it starts
 const server = new McpServer({name:'navish-commander', version:VERSION}, {
   instructions:'Runs shell commands, file work, searches, browser steps and parallel batches on the owner\'s computer, for work the user authorized. commander_start_process waits for the command and returns its output, so most commands need one call; for longer ones call commander_process_output, which waits too. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect before anything else. Commands run with the account permissions of the owner; this is not a sandbox.'
 });

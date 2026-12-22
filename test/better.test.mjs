@@ -34,6 +34,13 @@ test('one call runs a command: only callId and command are needed, and the reply
     assert.ok(Object.keys(h).length<=4,'no bookkeeping in the reply: '+Object.keys(h));
   }finally{await l.close();}
 });
+test('the data form is a choice of one client and does not leak into the commands it starts',async()=>{
+  const l=await lab({NAVISH_RESULT_FORMAT:'structured'});
+  try{
+    const r=await l.raw('start_process',{command:'echo "[$NAVISH_RESULT_FORMAT]"'});
+    assert.equal(r.structuredContent.result.output,'[]\n');
+  }finally{await l.close();}
+});
 test('a non-zero exit code is a result, not a tool error; a refused call is an error with a reason',async()=>{
   const l=await lab();
   try{
