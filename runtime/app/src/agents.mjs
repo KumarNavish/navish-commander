@@ -22,7 +22,7 @@ function normalizeWorker(w){
   const env=Object.fromEntries(Object.entries(w.env||{}).map(([k,v])=>[String(k),String(v)]));
   const normalized={id,role:String(w.role||id),command,cwd:w.cwd?path.resolve(String(w.cwd)):null,env,startTimeoutMs:bounded(w.startTimeoutMs,300,0,30000,'worker initial wait')};
   if(w.transport!=null){
-    if(!['pipe','pty'].includes(w.transport))throw new Error('invalid worker transport');
+    if(!['pipe','pty','auto'].includes(w.transport))throw new Error('invalid worker transport');
     normalized.transport=w.transport;
   }
   // Keep the v1 fingerprint byte-compatible when no artifact contract is supplied.

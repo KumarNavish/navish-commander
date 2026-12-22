@@ -60,7 +60,7 @@ Before switching an existing installation, reconcile its old queue and local jou
 4. Add `CONNECTOR_CHANNEL_ORIGIN` (the HTTPS Worker origin) and secret `CONNECTOR_CHANNEL_TOKEN` to the dedicated Netlify site's production environment, available to both functions and edge functions. Redeploy Netlify. Its `/mcp` route runs at the edge; the existing OAuth issuer and ChatGPT connection remain unchanged.
 5. Add `channelOrigin` to the private Mac `agent.json`, then install the pinned agent. It connects through outbound TLS and authenticates in WebSocket upgrade headers. Check the authenticated channel `/status` endpoint, both services' `/health` source hashes, and the local installation manifest. Run a fresh isolated acceptance workflow.
 
-The channel atomically records immutable intents and results in SQLite and dispatches at most four simultaneous MCP calls. Each batch can manage its own parallel workers. Lost delivery reconnects to the same durable IDs and local journal. Failed responses do not cause automatic switching to the polling queue. Receipt lookup can read older polling records without dispatching them. `node --test test/channel.test.mjs` exercises the actual local Cloudflare runtime with isolated storage, including dropped delivery and process restart.
+The channel atomically records immutable intents and results in SQLite and sends up to 24 calls at the same time, reads first (four before 0.5.0). Each batch can manage its own parallel workers. Lost delivery reconnects to the same durable IDs and local journal. Failed responses do not cause automatic switching to the polling queue. Receipt lookup can read older polling records without dispatching them. `node --test test/channel.test.mjs` exercises the actual local Cloudflare runtime with isolated storage, including dropped delivery and process restart.
 
 ## Bounded file reads in connector 0.1.2 / runtime rc.3
 
@@ -74,7 +74,7 @@ A mutating request needs a stable `callId`. The relay atomically records its can
 
 The relay checks the agent heartbeat before admitting new work. Unstarted requests expire after ten minutes. A queued response is not a completed operation: inspect `commander_connector_receipt` with its exact operation ID, or the original mutation `callId` if the first response was lost. A lost storage acknowledgement is reported as uncertain, never as a replayable failure. `commander_receipt` reports the original call; use batch/process observations and artifact checks for current state. A completed launch is not a completed worker or user goal.
 
-Local journals and cloud intent/result records persist. There is no automatic deletion policy that could silently erase duplicate-suppression history. Back them up before maintenance. Deleting a receipt can permit a later old request to be treated as new. Retention also consumes storage; use bounded outputs and review usage.
+Local journals and cloud records of mutations persist. There is no automatic deletion of duplicate-suppression history. From 0.5.0 the relay deletes the stored replies of finished read-only calls after one day; repeating a read is harmless. Back them up before maintenance. Deleting a receipt can permit a later old request to be treated as new. Retention also consumes storage; use bounded outputs and review usage.
 
 ## Privacy and trust
 
@@ -89,6 +89,8 @@ ChatGPT's **Allow all actions** app setting does not remove all platform safety 
 ## Stop, update, and revoke
 
 Use `launchctl print gui/$(id -u)/io.navish.commander.personal-connector` to inspect this agent. Before updating, reconcile its in-flight records. Stop only this LaunchAgent with `launchctl bootout gui/$(id -u) "$HOME/Library/LaunchAgents/io.navish.commander.personal-connector.plist"`, then run the installer from the verified checkout. Existing Commander worker processes are separate; stopping the connector does not authorize cancelling them.
+
+From 0.5.0, `node connector/update-agent.mjs` does this change-over in one step, also when it is started through Commander itself. It copies the checkout to a new release folder, starts the new server once against throwaway state, and lets a separate one-time LaunchAgent replace the connector. If the relay does not accept the new connector within 90 seconds, the previous configuration and LaunchAgent are restored. The outcome is in `~/.local/share/navish-chatgpt-connector/last-update.json`; `current` in the same folder points to the release in use. The older release folders are kept, so a manual step back is possible.
 
 To revoke execution access, stop this agent first and disconnect the ChatGPT app. Rotate the cloud signing secret to invalidate all access and refresh tokens, and rotate the agent token in both the cloud environment and local configuration. Redeploy, then reconnect only the intended client. Disconnecting a client alone is not a server-side revocation endpoint. Reconcile queued operations before restarting; preserve uncertain records.
 

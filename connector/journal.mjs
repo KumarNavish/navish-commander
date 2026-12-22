@@ -71,6 +71,10 @@ async function saveFinishedRecord(stateDir,id,record,{mutating,compressThreshold
 function correlate(job,response){
   let value=response?.structuredContent;
   if(!value){try{value=JSON.parse(response.content.find(c=>c.type==='text').text);}catch{}}
+  // A request that the server refused as malformed never ran. Say what was wrong, so the caller can correct it.
+  const refused=response?.isError===true&&response.content?.find(c=>c.type==='text')?.text;
+  if((!value||typeof value!=='object')&&typeof refused==='string'&&/-32602|validation error|invalid arguments/i.test(refused))
+    value={state:'failed',code:'INVALID_ARGUMENTS',message:refused.slice(0,2000),dispatched:false};
   if(!value||typeof value!=='object'||Array.isArray(value))
     return toolResult({state:'uncertain',code:'MCP_RESULT_NOT_STRUCTURED',operationId:job.id,retrySafe:false},true);
   // Persist the request identity with the result before upload. A client can

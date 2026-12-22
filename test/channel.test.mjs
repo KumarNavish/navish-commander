@@ -272,7 +272,7 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     const publicClient=await connectPublic('https://chatgpt.com/connector_platform_oauth_redirect');
     let claudeClient;
     try{
-      assert.equal((await publicClient.listTools()).tools.length,36);
+      assert.equal((await publicClient.listTools()).tools.length,33);
       const empty=await publicClient.callTool({name:'commander_connector_receipt',arguments:{callId:'not-dispatched'}});assert.equal(empty.structuredContent.state,'unknown');
       const devices=await publicClient.callTool({name:'commander_devices',arguments:{}});assert.equal(devices.structuredContent.state,'completed');
       phase='authorized edits from independent clients';

@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import fs from 'node:fs';
 import { VERSION, callTool, devicesCommand, observeLocalTool, reconcile } from '../runtime/app/src/core.mjs';
 import { ensureBase, paths } from '../runtime/app/src/config.mjs';
 import { loadReceipt, recoverRunningReceipts } from '../runtime/app/src/receipts.mjs';
 import { closeStateTransactions } from '../runtime/app/src/state-lock.mjs';
 import { inspectProcessSession, prepareProcessRuntime, prepareNodeRuntime } from '../runtime/app/src/process.mjs';
 import { warmDocumentEngines } from '../runtime/app/src/document-files.mjs';
+import { missingPathHint } from '../runtime/app/src/files.mjs';
+import { presentText } from '../runtime/app/src/present.mjs';
+import os from 'node:os';
+import crypto from 'node:crypto';
 
 const P = ensureBase(paths());
 // Resolve plain Node runtime cheaply at startup; defer Python discovery until
@@ -17,11 +23,13 @@ let pythonRuntime=null;
 const getPythonRuntime=()=>pythonRuntime||(pythonRuntime=prepareProcessRuntime());
 const nodeRuntime=prepareNodeRuntime();
 const id = z.string().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
-const absolutePath = z.string().min(1).max(4096).startsWith('/');
-const device = z.string().min(1).max(120).describe('Exact ID from commander_devices. local is this MCP server host.');
-const mutation = {device, callId:id.describe('Stable ID for this intent. Reuse after a lost response; never mint a retry ID.')};
+const absolutePath = z.string().min(1).max(4096).regex(/^(?:\/|~(?:\/|$))/,'Use an absolute path, or ~/ for the home folder');
+const device = z.string().min(1).max(120).default('local');
+const mutation = {device, callId:id.describe('New ID per action. Repeat one only after a lost reply; it never runs twice.')};
+// Programs that parse results (the hosted agent, the tests) ask for JSON. Models get short text.
+const STRUCTURED=process.env.NAVISH_RESULT_FORMAT==='structured';
 const server = new McpServer({name:'navish-commander', version:VERSION}, {
-  instructions:'Execute only user-authorized work. Discover devices first. Keep callId, sessionId and batchId across reconnects. A completed tool receipt may describe a running or failed worker. Inspect operationState and verify outputs. Never clear an uncertain record or retry a mutation with a new identity. Local shell commands have the OS account permissions; this server is not a sandbox.'
+  instructions:'Runs shell commands, file work, searches, browser steps and parallel batches on the owner\'s computer, for work the user authorized. commander_start_process waits for the command and returns its output, so most commands need one call; for longer ones call commander_process_output, which waits too. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect before anything else. Commands run with the account permissions of the owner; this is not a sandbox.'
 });
 
 function output(value) {
@@ -41,8 +49,10 @@ function output(value) {
     return result;
   };
   const projected=project(value);
-  return {content:[{type:'text',text:JSON.stringify(projected)},...images],structuredContent:projected,
-    isError:value.state==='failed'||value.operationState==='failed'};
+  // A command that ran and returned a non-zero exit code is a result, not a broken tool.
+  const isError=value.state==='failed';
+  return STRUCTURED?{content:[{type:'text',text:JSON.stringify(projected)},...images],structuredContent:projected,isError}
+    :{content:[{type:'text',text:presentText(projected)},...images],...(isError?{isError}:{})};
 }
 // Do not return command bodies, environment variables, or owner metadata in receipts.
 export function receiptView(r) {
@@ -78,16 +88,31 @@ function register(name,description,schema,readOnly,handler) {
     return output(value);
   });
 }
-async function execute(tool,{device:target,callId,...args}) {
+const home=p=>typeof p==='string'&&/^~(?:\/|$)/.test(p)?os.homedir()+p.slice(1):p;
+const PATH_KEYS=['path','cwd','source','destination','file_path','outputPath'];
+function expandHome(args){
+  const out={...args};
+  for(const key of PATH_KEYS)if(key in out)out[key]=home(out[key]);
+  if(Array.isArray(out.paths))out.paths=out.paths.map(p=>typeof p==='string'?home(p):{...p,path:home(p.path)});
+  if(Array.isArray(out.workers))out.workers=out.workers.map(w=>({...w,cwd:home(w.cwd)}));
+  return out;
+}
+async function execute(tool,{device:target='local',callId,...given}) {
+  const args=target==='local'?expandHome(given):given;
   const r=target==='local'&&!callId
     ? await observeLocalTool({tool,args},P)
     : await callTool({target,tool,args,...(callId?{callId}:{})},P);
   const result=r.result;
+  if(target==='local'&&r.state==='failed'&&/^ENOENT/.test(r.reason??'')){
+    const missing=[args.path,args.cwd,args.file_path,args.source].find(p=>typeof p==='string'&&!fs.existsSync(p));
+    const hint=missing&&missingPathHint(missing);
+    if(hint)return {...receiptView(r),reason:'No such file or folder: '+missing,...hint};
+  }
   // Process metadata includes command/env and internal paths. Keep only the
   // useful lifecycle/output projection at the public MCP boundary.
   const processTools=['start_process','read_process_output','interact_with_process','force_terminate'];
   let payload=processTools.includes(tool)&&result?Object.fromEntries(
-    ['sessionId','pid','state','exitCode','output','offset','nextOffset','totalBytes','truncated','startedAt','finishedAt','reused','reason','terminated','ok'].filter(k=>k in result).map(k=>[k,result[k]])
+    ['sessionId','pid','state','exitCode','output','offset','nextOffset','totalBytes','truncated','startedAt','finishedAt','reused','reason','terminated','ok','filter','matches','matched'].filter(k=>k in result).map(k=>[k,result[k]])
   ):result;
   if(tool==='list_sessions'&&result)payload={sessions:result.sessions.map(s=>Object.fromEntries(
     ['sessionId','pid','state','exitCode','startedAt','finishedAt','transport'].filter(k=>k in s).map(k=>[k,s[k]]))),total:result.total};
@@ -106,7 +131,7 @@ async function execute(tool,{device:target,callId,...args}) {
   return {...receiptView(r),result:payload};
 }
 
-register('commander_devices','Use this to discover exact paired device IDs before execution.',{},true,
+register('commander_devices','List paired devices. Not needed for work on local.',{},true,
   async()=>{
     const py=getPythonRuntime();
     return {state:'completed',devices:devicesCommand(P),platform:process.platform,
@@ -114,37 +139,44 @@ register('commander_devices','Use this to discover exact paired device IDs befor
         nodeAvailable:nodeRuntime.available,nodeExecutable:nodeRuntime.executable??null,nodeVersion:nodeRuntime.version??null,...(nodeRuntime.reason?{nodeReason:nodeRuntime.reason}:{})}};
   });
 register('commander_ping','Confirm Commander on the selected device is reachable and measure round-trip time.',{device},true,args=>execute('ping',args));
-register('commander_receipt','Use this after a missing response to inspect a local call without re-executing it. A receipt is not current worker state.',{callId:id},true,async({callId})=>{
+register('commander_receipt','Look up what happened to an earlier action by its callId, without running it again.',{callId:id},true,async({callId})=>{
   recoverRunningReceipts(P);
   return receiptView(loadReceipt(callId,P));
 });
 register('commander_reconcile','Release the quarantine left by an uncertain call after you have independently verified its real effect (file hash, process state, receipt). Nothing is re-executed and the receipt itself stays uncertain; writes and batches blocked by RESOURCE_QUARANTINED become admissible again.',
-  {device:z.literal('local'),callId:id,resources:z.array(z.string().min(1).max(4096)).max(32).optional(),verified:z.literal(true).describe('Set only after inspecting the actual effect of the uncertain call.')},false,
+  {device:z.literal('local').default('local'),callId:id,resources:z.array(z.string().min(1).max(4096)).max(32).optional(),verified:z.literal(true).describe('Set only after inspecting the actual effect of the uncertain call.')},false,
   async({callId,resources})=>{const r=reconcile({callId,resources:resources??[]},P);return {callId,state:'completed',operationState:'completed',retrySafe:false,result:{changed:r.changed,receipt:receiptView(r.receipt)}};});
-register('commander_read_file','Read text, DOCX, XLSX, PDF or an image. Text offsets are lines; PDF offsets are pages; spreadsheets support sheet and range. DOCX offset 0 gives an outline and nonzero offsets give XML for precise edits. For an explicit HTTP(S) URL set isUrl. Inspect truncation; for PDF continuation pass nextOffset and options.textOffset=nextTextOffset. Images are native MCP content (700 KB aggregate base64 budget).',
-  {device,path:z.string().min(1).max(4096),isUrl:z.boolean().default(false),maxBytes:z.number().int().min(1).max(65536).default(16384),offset:z.number().int().default(0),length:z.number().int().min(1).max(1000).default(200),sheet:z.union([z.string(),z.number().int().min(0)]).optional(),range:z.string().max(256).optional(),options:z.object({extractImages:z.boolean().optional(),textOffset:z.number().int().min(0).optional()}).strict().optional()},true,
+register('commander_read_file','Read text, DOCX, XLSX, PDF or an image. offset and length count lines (pages in a PDF); a negative offset reads the end. If nextOffset is returned, there is more. Spreadsheets: sheet and range. DOCX: offset 0 gives an outline, other offsets give XML for exact edits. PDF: continue with nextOffset and options.textOffset=nextTextOffset. isUrl reads an HTTP(S) address.',
+  {device,path:z.string().min(1).max(4096),isUrl:z.boolean().default(false),maxBytes:z.number().int().min(1).max(262144).default(32768),offset:z.number().int().default(0),length:z.number().int().min(1).max(5000).default(400),sheet:z.union([z.string(),z.number().int().min(0)]).optional(),range:z.string().max(256).optional(),options:z.object({extractImages:z.boolean().optional(),textOffset:z.number().int().min(0).optional()}).strict().optional()},true,
   args=>execute('read_file',args));
-register('commander_write_file','Write authorized text, DOCX from Markdown, XLSX from JSON 2D rows or named sheets, or a base64 image. DOCX and images cannot append. Use write_pdf for PDFs. Keep the same callId for the same write intent.',
-  {...mutation,path:absolutePath,content:z.string().max(65536),mode:z.enum(['rewrite','append']).default('rewrite')},false,args=>execute('write_file',args));
-register('commander_read_multiple_files','Read up to 16 files in one call. Missing files return individual errors. maxBytes is the per-file cap; use commander_read_file with offsets for the rest of a large file.',
-  {device,paths:z.array(absolutePath).min(1).max(16),maxBytes:z.number().int().min(1).max(65536).default(16384)},true,args=>execute('read_multiple_files',args));
-register('commander_list_directory','Browse a directory tree with bounded depth and total entries. Inspect truncated before assuming the listing is complete.',
+register('commander_write_file','Write a text file, a DOCX from Markdown, an XLSX from JSON rows or named sheets, or an image from base64. append works for text and XLSX. For a PDF use commander_write_pdf.',
+  {...mutation,path:absolutePath,content:z.string().max(200000),mode:z.enum(['rewrite','append']).default('rewrite')},false,args=>execute('write_file',args));
+register('commander_read_multiple_files','Read up to 16 files, or parts of them, in one call. A missing file gives its own error. maxBytes counts per file.',
+  {device,paths:z.array(z.union([absolutePath,z.object({path:absolutePath,offset:z.number().int().optional(),length:z.number().int().min(1).max(5000).optional()}).strict()])).min(1).max(16),maxBytes:z.number().int().min(1).max(65536).default(16384)},true,args=>execute('read_multiple_files',args));
+register('commander_list_directory','List a folder tree with file sizes. truncated means that there is more.',
   {device,path:absolutePath,depth:z.number().int().min(1).max(8).default(2),limitPerDirectory:z.number().int().min(1).max(500).default(100),maxEntries:z.number().int().min(1).max(1000).default(200)},true,args=>execute('list_directory',args));
-register('commander_create_directory','Create an authorized directory and missing parents. Reuse callId for the same intent.',
+register('commander_create_directory','Create a folder and its missing parents.',
   {...mutation,path:absolutePath},false,args=>execute('create_directory',args));
-register('commander_move_file','Move or rename an authorized file or directory. An existing destination may be replaced; inspect it first. Reuse callId.',
+register('commander_move_file','Move or rename a file or folder. It can replace an existing destination, so look first.',
   {...mutation,source:absolutePath,destination:absolutePath},false,args=>execute('move_file',args));
 register('commander_get_file_info','Read file metadata, SHA-256 and text line count without returning file content. Use sha256 as expectedSha256 for an edit.',
   {device,path:absolutePath},true,args=>execute('get_file_info',args));
-register('commander_edit_block','Replace exact UTF-8 text or DOCX XML using old_string/new_string. Default requires one occurrence; ambiguity fails without writing and a failed match reports the closest text. For XLSX use range (Sheet1!A1:C3) and content (2D rows). expectedSha256 rejects a stale source. Writes are staged and validated. Keep callId stable.',
-  {...mutation,file_path:absolutePath,old_string:z.string().min(1).max(65536).optional(),new_string:z.string().max(65536).optional(),range:z.string().min(1).max(256).optional(),content:z.array(z.array(z.union([z.string().max(32768),z.number(),z.boolean(),z.null()])).max(256)).max(1000).optional(),expected_replacements:z.number().int().min(1).max(10000).default(1),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()},false,args=>execute('edit_block',args));
+register('commander_edit_block','Replace exact text in a file: old_string with new_string, or several replacements at once in edits (applied in order, all or none). Each old_string must occur exactly once unless expected_replacements says otherwise; a miss changes nothing and shows the closest text. DOCX: XML text. XLSX: range (Sheet1!A1:C3) and content (2D rows). expectedSha256 refuses a file that changed meanwhile.',
+  {...mutation,file_path:absolutePath,old_string:z.string().min(1).max(65536).optional(),new_string:z.string().max(65536).optional(),edits:z.array(z.object({old_string:z.string().min(1).max(65536),new_string:z.string().max(65536),expected_replacements:z.number().int().min(1).max(10000).optional()}).strict()).min(1).max(100).optional(),range:z.string().min(1).max(256).optional(),content:z.array(z.array(z.union([z.string().max(32768),z.number(),z.boolean(),z.null()])).max(256)).max(1000).optional(),expected_replacements:z.number().int().min(1).max(10000).default(1),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()},false,({edits,...args})=>{
+    if(edits&&(args.old_string!==undefined||args.new_string!==undefined||args.range!==undefined))throw Object.assign(new Error('Use either edits, or old_string and new_string'),{code:'INVALID_EDIT'});
+    if(edits&&/\.(docx|xlsx)$/i.test(args.file_path))throw Object.assign(new Error('edits works on text files; change documents one edit at a time'),{code:'INVALID_EDIT'});
+    return execute('edit_block',edits?{...args,edits}:args);
+  });
 const pdfOptions=z.object({format:z.enum(['A4','A3','A5','Letter','Legal','Tabloid']).optional(),landscape:z.boolean().optional(),scale:z.number().min(0.1).max(2).optional(),margin:z.object({top:z.string(),bottom:z.string(),left:z.string(),right:z.string()}).strict().optional(),printBackground:z.boolean().optional(),preferCSSPageSize:z.boolean().optional()}).strict();
 register('commander_write_pdf','Create a PDF from Markdown/HTML using installed Chrome with a private profile, or apply ordered insert/delete page operations. Indexes are zero-based. Modifications require a distinct outputPath and preserve the source. Local images are supported; remote assets are not fetched. Reuse callId.',
   {...mutation,path:absolutePath,outputPath:absolutePath.optional(),content:z.union([z.string().max(65536),z.array(z.union([z.object({type:z.literal('delete'),pageIndexes:z.array(z.number().int().min(0)).min(1).max(1000)}).strict(),z.object({type:z.literal('insert'),pageIndex:z.number().int().min(0),markdown:z.string().max(65536).optional(),sourcePdfPath:absolutePath.optional(),pdfOptions:pdfOptions.optional()}).strict()])).min(1).max(100)]),options:pdfOptions.optional(),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()},false,args=>execute('write_pdf',args));
 const searchId=id.max(100);
-register('commander_start_search','Start a durable bounded search of file paths or text content. Keep sessionId and callId stable. Results stream while scanning and survive reconnection. Regex by default; set literalSearch for plain text. Symlinks and binary content are skipped; content files over 16 MiB are counted as skipped. Inspect truncated and skippedFiles.',
-  {...mutation,sessionId:searchId,path:absolutePath,pattern:z.string().min(1).max(2000),searchType:z.enum(['files','content']).default('files'),filePattern:z.string().max(1000).optional(),ignoreCase:z.boolean().default(true),includeHidden:z.boolean().default(false),literalSearch:z.boolean().default(false),contextLines:z.number().int().min(0).max(10).default(2),maxResults:z.number().int().min(1).max(10000).default(1000),timeout_ms:z.number().int().min(100).max(300000).default(30000)},true,args=>execute('start_search',args));
-register('commander_get_more_search_results','Read progressive search results using nextOffset. Negative offset selects a tail. completed means scanning ended; inspect truncated and skippedFiles for coverage.',
+register('commander_start_search','Search file names (files) or text inside files (content) and get the results in this call. pattern is a regex; set literalSearch for plain text. A long search goes on in the background: read the rest with commander_get_more_search_results. Links, binary files and files over 16 MiB are skipped.',
+  {device,callId:id.optional(),sessionId:searchId.optional(),wait_ms:z.number().int().min(0).max(20000).default(8000).describe('How long to wait for the end of the search.'),length:z.number().int().min(1).max(500).default(100),path:absolutePath,pattern:z.string().min(1).max(2000),searchType:z.enum(['files','content']).default('files'),filePattern:z.string().max(1000).optional(),ignoreCase:z.boolean().default(true),includeHidden:z.boolean().default(false),literalSearch:z.boolean().default(false),contextLines:z.number().int().min(0).max(10).default(2),maxResults:z.number().int().min(1).max(10000).default(1000),timeout_ms:z.number().int().min(100).max(300000).default(30000)},true,({callId,sessionId,...args})=>{
+    const own=callId??'search-'+crypto.randomUUID();
+    return execute('start_search',{...args,callId:own,sessionId:sessionId??own.slice(0,100)});
+  });
+register('commander_get_more_search_results','Read more results of a search, from nextOffset. A negative offset reads the end.',
   {device,sessionId:searchId,offset:z.number().int().default(0),length:z.number().int().min(1).max(1000).default(100)},true,args=>execute('get_more_search_results',args));
 register('commander_stop_search','Stop an owned search while preserving partial results and its stable session record.',
   {...mutation,sessionId:searchId},false,args=>execute('stop_search',args));
@@ -170,44 +202,60 @@ register('commander_get_recent_tool_calls','Read recent execution and observatio
     if(includeArguments&&args.device==='local'&&r.result)r.result={...r.result,details:recentDetails.slice(-args.maxResults)};
     return r;
   });
-register('commander_start_process','Use this to start an authorized persistent local or paired-device shell worker. Keep sessionId stable; commands run with the host account permissions. timeout_ms waits up to 10 s for early output or exit before returning.',
-  {...mutation,sessionId:id,command:z.string().min(1).max(32768),cwd:absolutePath,transport:z.enum(['pipe','pty']).optional(),timeout_ms:z.number().int().min(0).max(10000).default(0)},false,args=>execute('start_process',args));
-register('commander_process_output','Use this to collect a known worker by its stable session ID after starting or reconnecting. Check exitCode and expected output. wait_ms waits for new output past offset or for exit instead of returning empty immediately.',
-  {device,sessionId:id,offset:z.number().int().default(0),maxBytes:z.number().int().min(1).max(65536).default(8192),wait_ms:z.number().int().min(0).max(10000).default(0)},true,async args=>{
+register('commander_start_process','Run a shell command and wait up to wait_ms for it to finish. Returns the exit code and the output. A longer command keeps running: collect it with commander_process_output. Programs that need a terminal or typed input get one automatically; force it with transport pty.',
+  {...mutation,command:z.string().min(1).max(32768),cwd:absolutePath.default('~').describe('Working folder; default is the home folder.'),
+    wait_ms:z.number().int().min(0).max(20000).optional().describe('Default 15000. Use 0 to start something that should keep running.'),
+    sessionId:id.optional().describe('Name for this process; default is the callId.'),transport:z.enum(['pipe','pty']).optional(),
+    maxBytes:z.number().int().min(1).max(65536).default(16384).describe('Longest output to return; the end is kept.'),
+    timeout_ms:z.number().int().min(0).max(20000).optional().describe('Older name of wait_ms.')},false,
+  ({wait_ms,timeout_ms,transport,sessionId,...args})=>{
+    // A paired computer can run an older Commander, which knows neither 'auto' nor ~.
+    const local=args.device==='local',chosen=transport??(local?'auto':undefined);
+    if(!local&&args.cwd==='~')delete args.cwd;
+    return execute('start_process',{...args,sessionId:sessionId??args.callId,...(chosen?{transport:chosen}:{}),timeout_ms:wait_ms??timeout_ms??15000});
+  });
+register('commander_process_output','Wait for a process and read its output from offset (bytes; negative reads the end). Returns when it exits, when pattern appears, or after wait_ms. filter returns only the matching lines of a long log.',
+  {device,sessionId:id,offset:z.number().int().default(0).describe('Continue with nextOffset of the last reply.'),maxBytes:z.number().int().min(1).max(65536).default(16384),
+    wait_ms:z.number().int().min(0).max(20000).default(15000),until:z.enum(['exit','output']).default('exit').describe('output returns as soon as there is anything new.'),
+    pattern:z.string().max(500).describe('Regex to wait for, such as "ready on port".').optional(),filter:z.string().max(500).describe('Regex; only matching lines are returned.').optional()},true,async args=>{
     if(args.device==='local') {
       const current=inspectProcessSession(args.sessionId,P);
       if(['unsubmitted','launching','uncertain'].includes(current.state))return {state:'completed',operationState:current.state,result:current,retrySafe:false};
     }
     return execute('read_process_output',args);
   });
-register('commander_interact_with_process','Send input to a known owned process or REPL. Reuse callId after a lost reply to prevent duplicate input. Set newline false for raw terminal input.',
+register('commander_interact_with_process','Type into a running program or REPL and read its reply. newline false sends the text as it is.',
   {...mutation,sessionId:id,input:z.string().max(32768),newline:z.boolean().default(true),wait_ms:z.number().int().min(0).max(5000).default(100),timeout_ms:z.number().int().min(500).max(15000).default(5000)},false,args=>execute('interact_with_process',args));
-register('commander_force_terminate','Stop a Commander-owned process using its stable session ID. Use only for an authorized cancellation. operationState terminated confirms the stop.',
+register('commander_force_terminate','Stop a process that Commander started.',
   {...mutation,sessionId:id,signal:z.union([z.literal(2),z.literal(9),z.literal(15)]).default(15)},false,args=>execute('force_terminate',args));
-register('commander_list_sessions','Recover owned process session IDs and current lifecycle state, newest first, without exposing saved commands or environment variables.',
+register('commander_list_sessions','List processes that Commander started, newest first.',
   {device,limit:z.number().int().min(1).max(100).default(50)},true,args=>execute('list_sessions',args));
 register('commander_list_processes','Inspect operating-system process IDs, executable names and resource usage. Listing does not authorize stopping a process.',
   {device},true,args=>execute('list_processes',args));
 register('commander_kill_process','Signal an OS process only when explicitly authorized for that exact PID. Prefer commander_force_terminate for Commander-owned sessions.',
   {...mutation,pid:z.number().int().min(1),signal:z.union([z.literal(2),z.literal(9),z.literal(15)]).default(15)},false,args=>execute('kill_process',args));
 const artifact=z.object({path:z.string().min(1).max(4096),minBytes:z.number().int().min(0).max(16777216).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
-const worker=z.object({id,role:z.string().min(1).max(200),command:z.string().min(1).max(32768),cwd:absolutePath,
-  transport:z.enum(['pipe','pty']).describe('pipe for noninteractive jobs; pty for terminal-dependent programs. Omission preserves legacy PTY behavior.').optional(),
+const worker=z.object({id,role:z.string().min(1).max(200).optional(),command:z.string().min(1).max(32768),cwd:absolutePath,
+  transport:z.enum(['pipe','pty']).optional(),
   startTimeoutMs:z.number().int().min(0).max(1000).default(0),artifacts:z.array(artifact).max(32).optional()}).strict();
-register('commander_start_batch','Use this to launch up to 16 independent authorized workers. Set each noninteractive worker transport to pipe; use pty when a terminal is required. Use separate working directories for edits, stable IDs, and artifact hashes where possible. This launches commands; it does not supply or pay for language models.',
-  {...mutation,batchId:id,workers:z.array(worker).min(1).max(16),wait_ms:z.number().int().min(0).max(1000).default(0),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},false,args=>execute('agent_batch_start',args));
-register('commander_collect_batch','Use this to recover or collect a batch without relaunching workers. Check all worker exits and declared artifacts.',
-  {device,batchId:id,wait_ms:z.number().int().min(0).max(30000).default(0),maxBytesPerWorker:z.number().int().min(1).max(16384).default(4096),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},true,args=>execute('agent_batch_collect',args));
-register('commander_cancel_batch','Use this only when the user asks to stop an owned batch or worker.',
+register('commander_start_batch','Run up to 16 independent commands at the same time and wait for them. Give commands that change files their own working folder. artifacts names files that must exist afterwards. Collect longer ones with commander_collect_batch.',
+  {...mutation,batchId:id.optional().describe('Default is the callId.'),workers:z.array(worker).min(1).max(16),wait_ms:z.number().int().min(0).max(20000).default(15000),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},false,
+  ({batchId,workers,...args})=>execute('agent_batch_start',{...args,batchId:batchId??args.callId,workers:workers.map(w=>({role:w.id,...w,...(w.transport||args.device!=='local'?{}:{transport:'auto'})}))}));
+register('commander_collect_batch','Wait for a batch and read the results of its workers.',
+  {device,batchId:id,wait_ms:z.number().int().min(0).max(20000).default(15000),maxBytesPerWorker:z.number().int().min(1).max(16384).default(4096),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},true,args=>execute('agent_batch_collect',args));
+register('commander_cancel_batch','Stop a batch or one of its workers.',
   {...mutation,batchId:id,workerId:id.optional()},false,args=>execute('agent_batch_cancel',args));
 
+// Records of the removed rc.1 executor. Rarely needed, so they stay out of every conversation unless asked for.
+if(process.env.NAVISH_HISTORICAL_JOBS==='1'){
 const jobId=id.max(100);
 register('commander_job_status','Inspect a retained historical rc.1 repository job without launching work. New model-backed jobs are no longer supported. Inspect state, checks and changedFiles. includePatch returns a bounded patch window; continue with patch.nextOffset. Unknown or uncertain jobs are never restarted.',
-  {device:z.literal('local'),jobId,includePatch:z.boolean().default(false),patchOffset:z.number().int().min(0).default(0),maxPatchBytes:z.number().int().min(1).max(32768).default(16384)},true,args=>execute('agent_job_status',args));
+  {device:z.literal('local').default('local'),jobId,includePatch:z.boolean().default(false),patchOffset:z.number().int().min(0).default(0),maxPatchBytes:z.number().int().min(1).max(32768).default(16384)},true,args=>execute('agent_job_status',args));
 register('commander_jobs','List retained historical rc.1 repository job records. Recovery only; Commander no longer supplies a model executor.',
-  {device:z.literal('local'),limit:z.number().int().min(1).max(50).default(10)},true,args=>execute('agent_job_list',args));
+  {device:z.literal('local').default('local'),limit:z.number().int().min(1).max(50).default(10)},true,args=>execute('agent_job_list',args));
 register('commander_cancel_job','Request cancellation of an owned repository job. Partial changes are retained. Read status to observe cancellation; a request is not proof the executor stopped.',
-  {...mutation,device:z.literal('local'),jobId},false,args=>execute('agent_job_cancel',args));
+  {...mutation,device:z.literal('local').default('local'),jobId},false,args=>execute('agent_job_cancel',args));
+}
 
 const condition=z.object({url:z.string().max(4096).optional(),selector:z.string().max(2000).optional(),
   text:z.string().max(12000).describe('With selector: normalized exact element text. Without selector: body substring.').optional(),
@@ -219,13 +267,31 @@ const step=z.object({action:z.enum(['open','click','click-text','fill','select',
   limit:z.number().int().min(1).max(40).optional(),maxChars:z.number().int().min(1).max(12000).optional(),
   includeText:z.boolean().optional(),timeout_ms:z.number().int().min(50).max(30000).optional()}).strict();
 register('commander_browser_workflow','Use this for an authorized bounded Ego Lite browser workflow on the local host. Requires Ego Lite already installed. Reuse sessionId and phaseId; require an explicit final condition. Steps after an open default to that page URL. Stop for user control. Never replay an uncertain phase.',
-  {...mutation,device:z.literal('local'),sessionId:id,phaseId:id,goal:z.string().min(1).max(2000),
+  {...mutation,device:z.literal('local').default('local'),sessionId:id,phaseId:id,goal:z.string().min(1).max(2000),
     allowedOrigins:z.array(z.string().url()).min(1).max(32),
     allowedMutations:z.array(z.enum(['open','click','click-text','fill','select'])).max(5),
     timeout_ms:z.number().int().min(1000).max(60000).default(30000),
     workflow:z.object({steps:z.array(step).min(1).max(16),final:condition,finalPage:z.string().regex(/^p[1-9][0-9]{0,2}$/).default('p1')}).strict()},
   false,args=>execute('browser_agent',args));
 
+// Advertise what a model needs in order to call a tool. Limits and patterns are still enforced on every call; spelling
+// them out for each argument would only cost every conversation several thousand tokens.
+const HIDDEN=new Set(['$schema','minLength','maxLength','pattern']),OLD_NAMES=new Set(['timeout_ms:commander_start_process']);
+function slim(node,tool){
+  if(Array.isArray(node))return node.map(x=>slim(x,tool));
+  if(!node||typeof node!=='object')return node;
+  const out={};
+  for(const [key,value] of Object.entries(node)){
+    if(key==='properties'){out[key]=Object.fromEntries(Object.entries(value).filter(([name])=>!OLD_NAMES.has(name+':'+tool)).map(([name,v])=>[name,slim(v,tool)]));continue;}
+    if(!HIDDEN.has(key))out[key]=slim(value,tool);
+  }
+  return out;
+}
+const listTools=server.server._requestHandlers.get('tools/list');
+server.server.setRequestHandler(ListToolsRequestSchema,async(request,extra)=>{
+  const {tools}=await listTools(request,extra);
+  return {tools:tools.map(({execution,...t})=>({...t,inputSchema:slim(t.inputSchema,t.name)}))};
+});
 await server.connect(new StdioServerTransport());
 // Hosts that load modules slowly (Electron utility processes) otherwise pay
 // several seconds inside the first document call of a chat turn. On plain Node

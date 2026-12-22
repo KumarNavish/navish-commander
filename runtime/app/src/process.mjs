@@ -62,6 +62,23 @@ export function prepareNodeRuntime(env=process.env){
 export const DEFAULT_BLOCKED_COMMANDS=Object.freeze(['mkfs','format','mount','umount','fdisk','dd','parted','diskpart','sudo','su','passwd','adduser','useradd','usermod','groupadd','chsh','visudo','shutdown','reboot','halt','poweroff','init','iptables','firewall','netsh','sfc','bcdedit','reg','net','sc','runas','cipher','takeown']);
 export function effectiveBlockedCommands(config={}){return Array.isArray(config.blockedCommands)?config.blockedCommands.map(String):[...DEFAULT_BLOCKED_COMMANDS]}
 const TRANSPARENT_WRAPPERS=new Set(['command','exec','nohup','time','env','builtin']);
+/** Programs that need a terminal or typed input. Everything else runs on a plain pipe, without colour codes, pagers or an open stdin to hang on. */
+const REPLS=new Set(['python','python3','ipython','node','bun','deno','irb','R','julia','sqlite3','psql','mysql','lldb','gdb','bash','zsh','sh','fish','ghci','swift','scala','lua','bc','ftp','sftp','telnet']);
+const SCREEN=new Set(['vim','vi','nano','emacs','less','more','top','htop','btop','man','tmux','screen','watch','fzf','lazygit','tig','ssh-copy-id']);
+export function needsTerminal(command){
+  const text=String(command).trim();
+  if(/\n|[;&|<>]/.test(text))return /\s-(?:it|ti)\s/.test(text)&&/\b(?:docker|podman|kubectl)\b/.test(text);
+  const tokens=text.split(/\s+/).filter(Boolean);
+  let i=0;while(i<tokens.length&&(/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])||TRANSPARENT_WRAPPERS.has(tokens[i])))i++;
+  const name=path.basename(tokens[i]??''),args=tokens.slice(i+1);
+  if(SCREEN.has(name))return !args.some(a=>['--version','--help','-l','-bn1','-b'].includes(a));
+  if(/^python3?\.\d+$/.test(name)||REPLS.has(name))return !args.length||args.every(a=>/^-[iuqBSsE]+$/.test(a))||args.includes('-i')||(['sqlite3','psql','mysql'].includes(name)&&!args.some(a=>/^-(c|f|e|cmd|l|V)$|^--(command|file|execute|version|help|list)/.test(a))&&args.length<2);
+  if(name==='ssh')return args.filter(a=>!a.startsWith('-')).length===1&&!args.some(a=>/^-(N|f|O|V|G|Q|o|L|R|D|p|i|J)/.test(a));
+  return ['docker','podman','kubectl'].includes(name)&&args.some(a=>a==='-it'||a==='-ti');
+}
+/** Plain-text defaults for noninteractive commands. The user's own environment always wins. */
+const PLAIN_ENV={PAGER:'cat',GIT_PAGER:'cat',MANPAGER:'cat',GIT_TERMINAL_PROMPT:'0',PYTHONUNBUFFERED:'1',NO_COLOR:'1',TERM:'dumb'};
+
 /** Return the first blocked base command found in any shell segment, or null. */
 export function blockedCommand(command,blocked){
   const set=new Set((blocked||[]).map(x=>String(x).toLowerCase()));
@@ -131,7 +148,15 @@ export function readOutputWindow(file, offset=-65536, maxBytes=1048576){
     const buffer=Buffer.alloc(Math.min(maxBytes,totalBytes-start));
     let count=0;
     while(count<buffer.length){const n=fs.readSync(fd,buffer,count,buffer.length-count,start+count);if(n===0)break;count+=n;}
-    return {output:buffer.subarray(0,count).toString('utf8'),offset:start,nextOffset:start+count,totalBytes,truncated:start>0||start+count<totalBytes};
+    // Never cut a character in half: a tail starts at the next whole one and a page ends at the last whole one.
+    let from=0,to=count;
+    if(offset<0&&start>0)while(from<Math.min(3,count)&&(buffer[from]&0xC0)===0x80)from++;
+    if(start+count<totalBytes||count===buffer.length&&count===maxBytes){
+      let k=count-1;while(k>from&&count-k<4&&(buffer[k]&0xC0)===0x80)k--;
+      const lead=buffer[k],need=lead>=0xF0?4:lead>=0xE0?3:lead>=0xC0?2:1;
+      if(k>from&&count-k<need)to=k;
+    }
+    return {output:buffer.subarray(from,to).toString('utf8'),offset:start+from,nextOffset:start+to,totalBytes,truncated:start>0||start+to<totalBytes};
   } finally {fs.closeSync(fd)}
 }
 function tailFile(file,offset=-65536,maxBytes=1048576){return readOutputWindow(file,offset,maxBytes).output}
@@ -193,8 +218,8 @@ export async function startProcessTool(args,P){
   if(!fs.statSync(cwd).isDirectory())throw launchError('PROCESS_CWD_NOT_DIRECTORY',sessionId);
   if(args.env!=null&&(typeof args.env!=='object'||Array.isArray(args.env)))throw launchError('INVALID_PROCESS_ENV',sessionId);
   const env=Object.fromEntries(Object.entries(args.env||{}).map(([k,v])=>[k,String(v)]));
-  const transport=args.transport??'pty';
-  if(!['pty','pipe'].includes(transport))throw launchError('INVALID_PROCESS_TRANSPORT',sessionId);
+  if(!['pty','pipe','auto',undefined].includes(args.transport))throw launchError('INVALID_PROCESS_TRANSPORT',sessionId);
+  const auto=args.transport==='auto',transport=auto?(needsTerminal(command)?'pty':'pipe'):args.transport??'pty';
   const blocked=blockedCommand(command,args.blockedCommands);
   if(blocked)throw definiteError('COMMAND_BLOCKED',sessionId,`${blocked} is in blockedCommands; no process was started`);
   const python=transport==='pty'?prepareProcessRuntime():null;
@@ -202,7 +227,10 @@ export async function startProcessTool(args,P){
   const node=transport==='pipe'?prepareNodeRuntime():null;
   if(node&&!node.available)throw definiteError('PROCESS_NODE_UNAVAILABLE',sessionId,node.reason);
   // Keep existing PTY fingerprints identical across upgrades.
-  const specHash=crypto.createHash('sha256').update(stable({command,shell,cwd,env,...(transport==='pipe'?{transport}:{})})).digest('hex');
+  const fingerprint=extra=>crypto.createHash('sha256').update(stable({command,shell,cwd,env,...extra})).digest('hex');
+  const specHash=fingerprint(auto?{transport:'auto'}:transport==='pipe'?{transport}:{});
+  // An 'auto' request repeats the same intent as an earlier request that named no transport.
+  const sameSpec=auto?new Set([specHash,fingerprint({})]):new Set([specHash]);
   const claimFile=path.join(dir,'launch.json');
   // Persist the identity BEFORE crossing the process-launch boundary. Even a
   // coordinator crash between spawn and metadata publication cannot permit replay.
@@ -210,7 +238,7 @@ export async function startProcessTool(args,P){
     ensureDir(dir);
     if(fs.existsSync(claimFile)){
       const existing=readJson(claimFile);
-      if(existing.specHash!==specHash)throw launchError('PROCESS_SESSION_CONFLICT',sessionId);
+      if(!sameSpec.has(existing.specHash))throw launchError('PROCESS_SESSION_CONFLICT',sessionId);
       return false;
     }
     if(fs.existsSync(path.join(dir,'meta.json')))throw launchError('LEGACY_SESSION_ID_RESERVED',sessionId);
@@ -222,9 +250,9 @@ export async function startProcessTool(args,P){
       const helper=path.join(path.dirname(fileURLToPath(import.meta.url)),'pipe-session-helper.mjs');
       const helperArgs=Array.isArray(args._directExec)&&args._directExec.length
         ?[helper,dir,cwd,'--exec',...args._directExec]
-        :[helper,dir,cwd,shell,'-lc',command];
+        :[helper,dir,cwd,...(auto?['--no-input']:[]),shell,'-lc',command];
       await new Promise((resolve,reject)=>{
-        const child=spawn(node.executable,helperArgs,{detached:true,stdio:'ignore',env:{...process.env,...env}});
+        const child=spawn(node.executable,helperArgs,{detached:true,stdio:'ignore',env:{...PLAIN_ENV,...process.env,...env}});
         let spawned=false;
         child.once('spawn',()=>{spawned=true;child.unref();resolve();});
         child.once('error',error=>{
@@ -276,21 +304,48 @@ export async function startProcessTool(args,P){
     if(waitPoll<25)waitPoll=Math.min(25,waitPoll*2);
   }
   latest=sessionState(meta(P,sessionId)||latest,P);
-  return {...latest,...readOutputWindow(latest.outputFile),reused:!claimed};
+  const show=integer(args.maxBytes,65536,1,1048576,'output byte limit');
+  return {...latest,...readOutputWindow(latest.outputFile,-show),reused:!claimed};
 }
 
 export function readProcessOutputTool(args,P){
   const m=byPid(P,args.pid)||meta(P,args.sessionId);if(!m)throw new Error('session not found');
   const st=sessionState(m,P);return {...st,...readOutputWindow(st.outputFile,args.offset??-65536,args.maxBytes??1048576)};
 }
-/** Wait briefly for new output past the requested offset instead of forcing the caller to poll. */
+function expression(value,label){
+  if(value==null)return null;
+  try{const inline=/^\(\?([ims]+)\)/.exec(value);return new RegExp(inline?value.slice(inline[0].length):value,inline?.[1]??'');}
+  catch(e){throw Object.assign(new Error(`invalid ${label}: ${e.message}`),{code:'INVALID_PROCESS_ARGUMENT',dispatched:false});}
+}
+/**
+ * Wait inside this call in place of many polls. until 'output' (the default here) returns at the first new output,
+ * 'exit' waits for the end, and pattern returns as soon as the output since offset matches.
+ * filter returns only matching lines, so a long log costs a few lines of reading.
+ */
 export async function readProcessOutputWithWait(args,P){
   const wait=integer(args.wait_ms,0,0,30000,'output wait');
+  const until=args.until??'output';if(!['output','exit'].includes(until))throw new Error('until must be exit or output');
+  const pattern=expression(args.pattern,'pattern'),filter=expression(args.filter,'filter');
   const deadline=Date.now()+wait;
-  let pollMs=10;
+  let pollMs=10,seen=-1,matched=false;
   for(;;){
     const result=readProcessOutputTool(args,P);
-    if(!wait||result.output.length||result.state!=='running'||Date.now()>=deadline)return result;
+    if(pattern&&result.totalBytes!==seen){
+      seen=result.totalBytes;
+      matched=pattern.test(readOutputWindow(result.outputFile,args.offset??-65536,1048576).output);
+    }
+    // A full page is waiting to be read, or the wanted text is there: more waiting would only cost time.
+    const full=result.nextOffset-result.offset>=(args.maxBytes??1048576)-3;
+    const enough=pattern?matched:full||until==='output'&&result.output.length>0;
+    if(!wait||enough||result.state!=='running'||Date.now()>=deadline){
+      if(filter){
+        const page=readOutputWindow(result.outputFile,args.offset??-1048576,1048576),lines=page.output.split(/\r?\n/);
+        const max=args.maxBytes??1048576,kept=[];let bytes=0,matches=0;
+        for(const line of lines)if(filter.test(line)){matches++;const n=Buffer.byteLength(line)+1;if(bytes+n<=max){kept.push(line);bytes+=n;}}
+        Object.assign(result,page,{output:kept.join('\n'),filter:args.filter,matches});
+      }
+      return pattern?{...result,matched}:result;
+    }
     await sleep(Math.min(pollMs,Math.max(1,deadline-Date.now())));
     if(pollMs<50)pollMs=Math.min(50,pollMs*2);
   }
@@ -310,6 +365,7 @@ async function waitInputReady(P,st,maxWait=2500){
 export async function interactProcessTool(args,P){
   const m=byPid(P,args.pid)||meta(P,args.sessionId);if(!m)throw new Error('session not found');
   let st=sessionState(m,P);if(st.state!=='running')return {...st,output:tailFile(st.outputFile)};
+  if(st.acceptsInput===false)throw definiteError('PROCESS_HAS_NO_INPUT',st.sessionId,'it was started without a terminal. Start it again under a new sessionId with transport "pty" to type into it');
   st=sessionState(await waitInputReady(P,st),P);
   if(st.state!=='running')return {...st,output:tailFile(st.outputFile)};
   if(st.inputReady!==true)throw new Error('session input readiness timeout');

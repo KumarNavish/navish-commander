@@ -5,7 +5,9 @@ import {spawn} from 'node:child_process';
 import os from 'node:os';
 import {writeJson,readJson,ensureDir} from './util.mjs';
 
-const [dir,cwd,modeOrShell,...rest]=process.argv.slice(2);
+const argv=process.argv.slice(2),noInput=argv[2]==='--no-input';
+if(noInput)argv.splice(2,1);
+const [dir,cwd,modeOrShell,...rest]=argv;
 const directExec=modeOrShell==='--exec';
 const execBin=directExec?rest[0]:modeOrShell;
 const execArgs=directExec?rest.slice(1):rest;
@@ -14,8 +16,10 @@ const metaFile=path.join(dir,'meta.json'),outputFile=path.join(dir,'output.log')
 const controlDir=ensureDir(path.join(dir,'control')),processing=ensureDir(path.join(dir,'processing')),ackDir=ensureDir(path.join(dir,'acks'));
 const output=fs.openSync(outputFile,'a',0o600);
 const meta={sessionId:path.basename(dir),helperPid:process.pid,state:'launching',startedAt:new Date().toISOString(),
-  command:[execBin,...execArgs],cwd,outputFile,controlDir,ackDir,transport:'pipe-file-control',inputReady:false};
-const child=spawn(execBin,execArgs,{cwd,env:process.env,detached:true,stdio:['pipe','pipe','pipe']});
+  command:[execBin,...execArgs],cwd,outputFile,controlDir,ackDir,transport:'pipe-file-control',inputReady:false,...(noInput?{acceptsInput:false}:{})};
+// Workers yield to the owner's own programs. How far they slow down on a busy computer is the owner's setting, not ours.
+try{if(os.getPriority()<5)os.setPriority(5);}catch{/* a limit of the host */}
+const child=spawn(execBin,execArgs,{cwd,env:process.env,detached:true,stdio:[noInput?'ignore':'pipe','pipe','pipe']});
 let terminal=false,controlBusy=false,spawnError,watcher=null,exitGraceTimer=null,childExited=false;
 let exitCodeFromExit=null,exitSigFromExit=null;
 function append(bytes){
@@ -23,9 +27,9 @@ function append(bytes){
   while(offset<bytes.length)offset+=fs.writeSync(output,bytes,offset,bytes.length-offset);
 }
 child.stdout.on('data',append);child.stderr.on('data',append);
-child.stdin.on('error',()=>{}); // A finished worker can close input before a queued control.
+child.stdin?.on('error',()=>{}); // A finished worker can close input before a queued control.
 child.once('spawn',()=>{
-  Object.assign(meta,{pid:child.pid,state:'running',inputReady:true,inputReadyAt:new Date().toISOString()});
+  Object.assign(meta,{pid:child.pid,state:'running',inputReady:!noInput,...(noInput?{}:{inputReadyAt:new Date().toISOString()})});
   writeJson(metaFile,meta);
 });
 child.once('error',error=>{spawnError=error.code||'SPAWN_FAILED';});
@@ -52,7 +56,7 @@ async function controls(){
           if(req.action==='signal'){signal(Number(req.signal??15));response={ok:true};}
           else if(req.action==='status')response={ok:true,state:terminal?'terminal':'running',pid:child.pid};
           else if(req.action==='input'){
-            if(terminal||child.stdin.destroyed||child.stdin.writableEnded)throw Error('worker input closed');
+            if(terminal||!child.stdin||child.stdin.destroyed||child.stdin.writableEnded)throw Error('worker input closed');
             const start=fs.fstatSync(output).size;
             const bytes=Buffer.from(String(req.input??'')+(req.newline===false?'':'\n'));
             await new Promise((resolve,reject)=>child.stdin.write(bytes,e=>e?reject(e):resolve()));

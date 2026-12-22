@@ -98,8 +98,13 @@ const RUNNING_MARKER=Buffer.from('"running"');
 export function recoverRunningReceipts(P=getPaths(),{force=false}={}){
   ensureBase(P);return withStateTransaction(P,()=>{
     const before=[];
+    // Since rc.5 every call registers in active-calls before its receipt exists. Only records from older versions need the
+    // full scan, and with tens of thousands of receipts it takes seconds. One completed scan is enough for a state folder.
+    const marker=path.join(P.stateRoot,'legacy-receipts-scanned.json');
+    if(!force&&!scanned.has(P.stateRoot)&&fs.existsSync(marker))scanned.add(P.stateRoot);
     if(force||!scanned.has(P.stateRoot)){
       ensureDir(activeDir(P));
+      const total=fs.readdirSync(P.receiptsDir).length;
       for(const f of fs.readdirSync(P.receiptsDir)){
         if(!f.endsWith('.json'))continue;
         const full=path.join(P.receiptsDir,f);
@@ -112,6 +117,7 @@ export function recoverRunningReceipts(P=getPaths(),{force=false}={}){
         if(!ownerIsLive(r.owner))before.push(r.callId);
       }
       scanned.add(P.stateRoot);
+      if(total>1000)writeJson(marker,{version:1,at:nowIso(),receipts:total},0o600);
     }
     for(const f of fs.readdirSync(activeDir(P)).filter(x=>x.endsWith('.json'))){const r=readJson(path.join(activeDir(P),f));if(!ownerIsLive(r.owner)&&!before.includes(r.callId))before.push(r.callId)}
     activeRaw(P);return before;

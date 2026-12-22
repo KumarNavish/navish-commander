@@ -147,14 +147,15 @@ export async function readDocument(args,config){
 export async function readDocuments(args,config){
   const list=args.paths||[];
   const files=new Array(list.length);
-  const hasHeavy=list.some(p=>formats.has(extension(p)));
+  const pathOf=entry=>typeof entry==='string'?entry:entry.path;
+  const hasHeavy=list.some(entry=>formats.has(extension(pathOf(entry))));
   // Bounded parallel I/O for plain files; tight cap when heavy document parsers are present.
   const concurrency=Math.min(list.length,hasHeavy?2:8);
   let next=0;
   await Promise.all(Array.from({length:concurrency},async()=>{
     while(next<list.length){
-      const idx=next++,p=list[idx];
-      try{files[idx]=await readDocument({path:p,maxBytes:args.maxBytes,length:200},config);}
+      const idx=next++,p=pathOf(list[idx]),part=typeof list[idx]==='string'?{}:list[idx];
+      try{files[idx]=await readDocument({length:200,...part,path:p,maxBytes:args.maxBytes},config);}
       catch(e){files[idx]={path:p,error:e.message};}
     }
   }));

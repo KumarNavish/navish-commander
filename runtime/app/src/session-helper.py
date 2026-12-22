@@ -64,6 +64,9 @@ def main():
     env.setdefault('PYTHON_COLORS','0')
     env.setdefault('NO_COLOR','1')
     env.setdefault('TERM','xterm-256color')
+    try:
+        if os.getpriority(os.PRIO_PROCESS,0)<5: os.setpriority(os.PRIO_PROCESS,0,5)
+    except OSError: pass
     child_pid,master=pty.fork()
     if child_pid==0:
         try:

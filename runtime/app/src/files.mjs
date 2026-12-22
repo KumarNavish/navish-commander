@@ -165,7 +165,8 @@ export async function readFileToolAsync(args,config){
     return {path:p,type:'binary',base64:b.subarray(0,len).toString('base64'),size:st.size,truncated:st.size>len,mode:modeOctal(st)};
   }finally{await fh.close();}
 }
-export function readMultipleFilesTool(args,config){ return {files:(args.paths||[]).map(p=>{try{return readFileTool({path:p,maxBytes:args.maxBytes},config)}catch(e){return {path:p,error:e.message}}})}; }
+/** Entries are paths, or {path, offset, length} for a part of a file. */
+export function readMultipleFilesTool(args,config){ return {files:(args.paths||[]).map(entry=>{const one=typeof entry==='string'?{path:entry}:entry;try{return readFileTool({...one,maxBytes:args.maxBytes},config)}catch(e){return {path:one.path,error:e.message}}})}; }
 export function writeFileTool(args,config){
   const p=allowed(args.path,config); ensureDir(path.dirname(p)); const mode=args.mode||'rewrite';
   if(mode==='append') fs.appendFileSync(p,String(args.content??''),{encoding:'utf8'});
@@ -274,6 +275,43 @@ function nearestMatch(source,old){
   return best;
 }
 
+function matchFailure(source,old,expected,count,label=''){
+  let hint='';
+  const near=count===0?nearestMatch(source,old):null;
+  if(near?.score===1)hint=` Closest match at line ${near.line} differs only in whitespace or indentation; use this exact text as old_string:\n${near.text}`;
+  else if(near)hint=` Closest match at line ${near.line} (${Math.round(near.score*100)}% of lines identical after trimming):\n${charDiff(old,near.text)}`;
+  return new Error(`EDIT_MATCH_COUNT: ${label}expected ${expected} exact occurrence(s), found ${count}; no file was changed.${hint}`);
+}
+/** Apply edits in order to one file, each seeing the result of the one before. All of them happen, or none. */
+function editMany(p,st,before,beforeSha256,source,edits){
+  if(!Array.isArray(edits)||!edits.length||edits.length>100)throw new Error('edits must be a list of 1 to 100 replacements');
+  let text=source,replacements=0;
+  edits.forEach((e,i)=>{
+    const expected=e?.expected_replacements??1;
+    if(typeof e?.old_string!=='string'||!e.old_string||typeof e.new_string!=='string'||!Number.isSafeInteger(expected)||expected<1)throw new Error(`edit ${i+1}: nonempty old_string, new_string, and positive expected_replacements required`);
+    const count=text.split(e.old_string).length-1;
+    if(count!==expected)throw matchFailure(text,e.old_string,expected,count,`edit ${i+1} of ${edits.length}: `);
+    text=text.split(e.old_string).join(e.new_string);replacements+=count;
+    if(text.length>16*1024*1024)throw new Error('edit_block result exceeds 16 MiB; no file was changed');
+  });
+  const after=Buffer.from(text);
+  if(after.length>16*1024*1024)throw new Error('edit_block result exceeds 16 MiB; no file was changed');
+  if(hash(fs.readFileSync(p))!==beforeSha256)throw new Error('EDIT_SOURCE_CHANGED: no file was changed');
+  atomicWrite(p,after,st.mode&0o777);
+  return {path:p,edits:edits.length,replacements,beforeSha256,sha256:hash(after),bytes:after.length};
+}
+/** For a missing path: the deepest folder that exists and the names in it that look alike. */
+export function missingPathHint(p){
+  try{
+    const wanted=path.resolve(String(p));let dir=path.dirname(wanted),name=path.basename(wanted);
+    while(!fs.existsSync(dir)){name=path.basename(dir);const up=path.dirname(dir);if(up===dir)return null;dir=up;}
+    const plain=s=>s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu,'');
+    const key=plain(name),scored=fs.readdirSync(dir).slice(0,5000).map(n=>{const k=plain(n);
+      return [n,k===key?2:key&&k.length>2&&(k.includes(key)||key.includes(k))?1.2:similarity(k,key)];}).filter(([,s])=>s>=0.5).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([n])=>n);
+    return {existingFolder:dir,...(scored.length?{similar:scored}:{})};
+  }catch{return null;}
+}
+
 export function editBlockTool(args,config){
   const p=allowed(args.file_path,config),st=fs.lstatSync(p);
   if(!st.isFile())throw new Error('edit_block requires a regular text file');
@@ -282,16 +320,11 @@ export function editBlockTool(args,config){
   if(args.expectedSha256&&args.expectedSha256!==beforeSha256)throw new Error('EDIT_SOURCE_CHANGED: read the current file before editing');
   if(!isProbablyText(before))throw new Error('edit_block requires text; binary document editing is not supported');
   const source=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(before);
+  if(args.edits!=null)return editMany(p,st,before,beforeSha256,source,args.edits);
   const old=args.old_string,replacement=args.new_string,expected=args.expected_replacements??1;
   if(typeof old!=='string'||!old.length||typeof replacement!=='string'||!Number.isSafeInteger(expected)||expected<1)throw new Error('nonempty old_string, new_string, and positive expected_replacements required');
   let count=0,at=0;while((at=source.indexOf(old,at))!==-1){count++;at+=old.length;}
-  if(count!==expected){
-    let hint='';
-    const near=count===0?nearestMatch(source,old):null;
-    if(near?.score===1)hint=` Closest match at line ${near.line} differs only in whitespace or indentation; use this exact text as old_string:\n${near.text}`;
-    else if(near)hint=` Closest match at line ${near.line} (${Math.round(near.score*100)}% of lines identical after trimming):\n${charDiff(old,near.text)}`;
-    throw new Error(`EDIT_MATCH_COUNT: expected ${expected} exact occurrence(s), found ${count}; no file was changed.${hint}`);
-  }
+  if(count!==expected)throw matchFailure(source,old,expected,count);
   const outputBytes=before.length+count*(Buffer.byteLength(replacement)-Buffer.byteLength(old));
   if(outputBytes>16*1024*1024)throw new Error('edit_block result exceeds 16 MiB; no file was changed');
   const after=Buffer.from(source.split(old).join(replacement));

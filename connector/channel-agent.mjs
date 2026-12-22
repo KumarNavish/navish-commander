@@ -6,7 +6,7 @@ import {boundResultEnvelopeWithJson} from './result-envelope.mjs';
 export const DEFAULT_CHANNEL_MAX_INFLIGHT=16;
 export const MAX_CHANNEL_INFLIGHT_LIMIT=24;
 
-export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,WebSocketImpl=WebSocket,log=console.error}) {
+export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,present,WebSocketImpl=WebSocket,log=console.error}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');
   const concurrency=Number.isInteger(maxInflight)?Math.min(Math.max(1,maxInflight),MAX_CHANNEL_INFLIGHT_LIMIT):DEFAULT_CHANNEL_MAX_INFLIGHT;
   let backoff=1000;
@@ -38,7 +38,7 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,ma
         };
         const onStop=()=>{if(stopped()&&!inflight.size)disconnect();};
         const upload=async({id,fingerprint,response})=>{
-          const {message:envelope,serialized}=boundResultEnvelopeWithJson({type:'result',id,fingerprint,response},MAX_CHANNEL_MESSAGE_BYTES);
+          const {message:envelope,serialized}=boundResultEnvelopeWithJson({type:'result',id,fingerprint,response},MAX_CHANNEL_MESSAGE_BYTES,present);
           const message=await encodeChannelMessage(envelope,serialized);
           if(settled||ws.readyState!==1)throw Error('CHANNEL_DISCONNECTED');
           if(acks.has(id))throw Error('CHANNEL_ACK_ALREADY_PENDING');

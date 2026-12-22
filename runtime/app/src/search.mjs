@@ -17,6 +17,8 @@ function status(P,id){
 }
 export async function startSearchTool(args,P,config){
   const dir=location(P,args.sessionId),root=allowed(args.path,config);
+  // (?i) and friends come from other regex dialects; JavaScript wants them as flags.
+  if(!args.literalSearch&&typeof args.pattern==='string'){const inline=/^\(\?i\)/.exec(args.pattern);if(inline)args={...args,pattern:args.pattern.slice(inline[0].length),ignoreCase:true};}
   const rootStat=fs.lstatSync(root);
   if(!rootStat.isFile()&&!rootStat.isDirectory())throw new Error('search path must be a regular file or directory');
   const request={sessionId:args.sessionId,path:root,pattern:args.pattern,searchType:args.searchType??'files',
@@ -43,7 +45,11 @@ export async function startSearchTool(args,P,config){
   // lets fast ripgrep scans complete in one round-trip while long scans stream.
   await startProcessTool({sessionId:'search-'+args.sessionId,command:[node.executable,runner,dir].map(shellQuote).join(' '),
     _directExec:[node.executable,runner,dir],cwd:dir,transport:'pipe',timeout_ms:Math.min(150,request.timeout_ms)},P);
-  return getSearchResultsTool({sessionId:args.sessionId,length:20},P);
+  // Most scans end within seconds. Waiting here saves the caller a round trip for each look.
+  const deadline=Date.now()+Math.max(0,Math.min(20000,Number(args.wait_ms)||0));
+  for(let pause=20;Date.now()<deadline&&['running','launching'].includes(status(P,args.sessionId).state);pause=Math.min(150,pause*2))
+    await new Promise(resolve=>setTimeout(resolve,Math.min(pause,Math.max(1,deadline-Date.now()))));
+  return getSearchResultsTool({sessionId:args.sessionId,length:args.length??20},P);
 }
 export function getSearchResultsTool(args,P){
   const dir=location(P,args.sessionId),current=status(P,args.sessionId);

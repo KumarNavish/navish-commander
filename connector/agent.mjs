@@ -7,6 +7,7 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {executeJournaledJob,compactJournal} from './journal.mjs';
 import {runChannelAgent,DEFAULT_CHANNEL_MAX_INFLIGHT,MAX_CHANNEL_INFLIGHT_LIMIT} from './channel-agent.mjs';
 import {boundResultEnvelope} from './result-envelope.mjs';
+import {presentResponse} from '../runtime/app/src/present.mjs';
 import {acquireBridgeLock} from '../runtime/app/src/control-lock.mjs';
 import {closeStateTransactions} from '../runtime/app/src/state-lock.mjs';
 import catalog from './catalog.json' with {type:'json'};
@@ -41,7 +42,7 @@ let client=null,connecting=null;
 async function openLocalServer(){
   for(let backoff=1000;!stopped();backoff=Math.min(backoff*2,60000)){
     const c=new Client({name:'navish-private-connector-agent',version:'1.0.0'});
-    const t=new OwnedStdioTransport({command:process.execPath,args:[config.server],env:process.env,stderr:'pipe'});
+    const t=new OwnedStdioTransport({command:process.execPath,args:[config.server],env:{...process.env,NAVISH_RESULT_FORMAT:'structured'},stderr:'pipe'});
     t.stderr?.resume();
     try{
       await c.connect(t,{timeout:120000,signal:shutdown.signal});
@@ -106,7 +107,7 @@ async function scheduleLocalCall(mutating,fn){
   }
 }
 
-const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope(result,262144)))=>{
+const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope(result,262144,presentResponse)))=>{
   const tool=TOOLS.get(job.name);
   if(!tool)throw Error('UNKNOWN_JOB_TOOL');
   const mutating=tool.annotations?.readOnlyHint!==true;
@@ -116,18 +117,20 @@ const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope
 };
 // Periodic background compaction of expired/oversized completed read-only
 // journal entries (never touches active, queued, mutating, or uncertain records).
-const compactionTimer=setInterval(()=>{
+const compact=()=>{
   if(stopped())return;
   compactJournal({stateDir:config.stateDir}).then(summary=>{
     if(summary.removed||summary.compressed)console.error(JSON.stringify({event:'journal-compacted',...summary}));
   }).catch(()=>{});
-},60*60*1000);
+};
+const compactionTimer=setInterval(compact,60*60*1000);
 compactionTimer.unref?.();
+setTimeout(compact,5*60*1000).unref();
 
 let heartbeat=0,backoff=1000;
 try{
   await localServer();
-  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped,signal:shutdown.signal,maxInflight});
+  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped,signal:shutdown.signal,maxInflight,present:presentResponse});
   else while(!stopped()){
     try{
       if(Date.now()-heartbeat>60000){await request('/agent/heartbeat',{},shutdown.signal);heartbeat=Date.now();}

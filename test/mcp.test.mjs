@@ -26,7 +26,7 @@ test('MCP handshake, exact device discovery, strict schema, and replay-safe file
     assert.equal((await c.call('commander_write_file',args)).state,'completed');
     assert.equal(fs.readFileSync(args.path,'utf8'),'once');
     const conflict=await c.call('commander_write_file',{...args,content:'twice'});assert.equal(conflict.state,'failed');
-    const bad=await c.client.callTool({name:'commander_start_process',arguments:{device:'local',callId:'bad',command:'false'}});
+    const bad=await c.client.callTool({name:'commander_start_process',arguments:{device:'local',callId:'bad',command:'true',shell:'/bin/sh'}});
     assert.equal(bad.isError,true);
     const unsafe=await c.call('commander_browser_workflow',{device:'local',callId:'invalid-browser',sessionId:'invalid-browser',phaseId:'main',goal:'Invalid plan must not dispatch',allowedOrigins:['https://example.com'],allowedMutations:[],workflow:{steps:[{action:'open',url:'https://example.com'}],final:{url:'https://example.com'}}});
     assert.equal(unsafe.state,'failed');assert.match(unsafe.reason,/MUTATION_NOT_ALLOWED/);

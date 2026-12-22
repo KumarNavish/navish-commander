@@ -1,3 +1,29 @@
+# Runtime 1.7.0-rc.1 / personal connector 0.5.0 candidate: fewer calls, shorter replies, no queue
+
+Measured on the owner's Mac before this change (last 4,000 calls in two days): 871 of 1,630 output reads and 495 of 1,163 launches came back with "still running", so the client had to ask again. Each reply was sent twice (text and structured content). Four slow calls blocked every other chat.
+
+- One call for one command. `commander_start_process` needs only `callId` and `command`, waits 15 s by default (20 s at most) and returns the exit code and output. `commander_process_output` waits for the exit by default, or for a line that matches `pattern`; `filter` returns only matching lines.
+- Text results: one short JSON header line, then the raw output, once. Colour codes and progress-bar redraws are removed. `NAVISH_RESULT_FORMAT=structured` gives the previous data form.
+- A non-zero exit code is a completed call with that exit code, no longer a tool error.
+- `device` defaults to `local`; `~` paths work; several edits of one file go in one call; parts of several files go in one call; search and batches return their results in the same call; a wrong path is answered with the closest existing name.
+- The relay sends up to 24 calls at the same time (4 before), reads first. Stored replies of finished reads are deleted after one day. Records of mutations are kept.
+- The LaunchAgent runs as `Interactive`. A background LaunchAgent puts every command it starts on the efficiency cores: the same loop took 1.96 s against 0.46 s in the normal class. Workers run at nice 5. An owner's own load guard keeps its effect, because it acts on the shells and processes themselves.
+- Historical rc.1 job tools are hidden unless `NAVISH_HISTORICAL_JOBS=1`. The local catalog has 32 tools and 26,000 characters (35 and 39,800 before).
+- `connector/update-agent.mjs` replaces a running connector and goes back by itself if the new one does not connect.
+
+`node scripts/compare-release.mjs <checkout>` runs one fixed workload through the real local Worker, agent and server of a checkout. Previous version against this one, one Linux host, 3 s assumed for the client's thinking time per call:
+
+| Work | Calls | Characters the client reads |
+|---|---|---|
+| Ten short commands | 10 to 10 | 8,637 to 2,195 |
+| 16 s test run | 5 to 2 | 3,967 to 1,340 |
+| Command with a progress bar | 1 to 1 | 7,902 to 81 |
+| Read a file in parts | 3 to 2 | 17,135 to 14,063 |
+| Find something in the code | 8 to 3 | 57,419 to 18,427 |
+| Folder list | 1 to 1 | 6,150 to 956 |
+
+With eight clients at once, small reads fell from 6,108 ms to 115 ms. These are measurements of one workload on one host. They are not a claim about model quality and not a new comparison with hosted RDC. Versions can be mixed during an update: an old Worker with a new agent and a new Worker with an old agent both pass the workload.
+
 # Personal connector 0.4.5 / unchanged runtime 1.6.0-rc.5
 
 The Mac agent opened its local Commander server once, at module scope, with no retry and the MCP SDK's default 60-second request timeout. A slow or failed start rejected outside every handler and ended the process; three such exits are recorded in the agent log, each one dropping the channel connection and whatever request was in flight. A stdio child that died later was worse: the agent stayed up and every subsequent job failed against a server it could no longer reach, with no crash to trigger a restart.

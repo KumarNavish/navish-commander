@@ -63,6 +63,11 @@ export class CommanderChannel extends DurableObject {
       }
     };
   }
+  /** Replies of finished reads have a random ID and protect nothing. Actions keep their record, so they never run twice. */
+  forgetOldReads(){
+    const now=Date.now();if(now-(this.swept??0)<3600000)return;this.swept=now;
+    try{this.ctx.storage.sql.exec("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE response IS NOT NULL AND created<? AND json_extract(job,'$.mutating')=0 LIMIT 5000)",now-86400000);}catch{/* the next hour tries again */}
+  }
   row(id){return this.ctx.storage.sql.exec('SELECT * FROM jobs WHERE id=?',id).toArray()[0];}
   agent(){return this.ctx.getWebSockets('agent').find(ws=>{const a=ws.deserializeAttachment();return a?.ready&&Date.now()-a.seen<150000;});}
   receipt(id){
@@ -155,6 +160,7 @@ export class CommanderChannel extends DurableObject {
       if(!row){
         if(!this.agent())return json(result({state:'blocked',code:'MAC_AGENT_OFFLINE',dispatched:false,retrySafe:false},true));
         if(b.expiresAt<Date.now()||b.expiresAt>Date.now()+660000||b.createdAt>Date.now()+60000)return json({error:'INVALID_EXPIRY'},400);
+        this.forgetOldReads();
         this.ctx.storage.sql.exec('INSERT INTO jobs(id,fingerprint,job,created) VALUES(?,?,?,?)',b.id,b.fingerprint,JSON.stringify(b),Date.now());
       }
       await this.ctx.storage.sync();

@@ -104,7 +104,7 @@ test('output reads can wait for new data, sessions list newest first, and termin
     const first=await l.call('start_process',{callId:'slow',sessionId:'slow',cwd:l.cwd,transport:'pipe',command:'sleep 0.4; echo late; sleep 5',timeout_ms:10});
     assert.equal(first.operationState,'running');
     const t=Date.now();
-    const waited=await l.call('process_output',{sessionId:'slow',wait_ms:5000});
+    const waited=await l.call('process_output',{sessionId:'slow',wait_ms:5000,until:'output'});
     assert.match(waited.result.output,/late/);assert.ok(Date.now()-t<4000,'wait returned as soon as output arrived');
     await sleep(30);
     await l.call('start_process',{callId:'quick',sessionId:'quick',cwd:l.cwd,transport:'pipe',command:'echo quick',timeout_ms:5000});

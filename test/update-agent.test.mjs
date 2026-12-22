@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {spawnSync} from 'node:child_process';import {fileURLToPath,pathToFileURL} from 'node:url';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {cleanPath} from '../connector/update-agent.mjs';
+const root=fileURLToPath(new URL('../',import.meta.url));
+
+test('the PATH for commands keeps the owner order and drops repeats, missing folders and session folders',()=>{
+  const have=new Set(['/a','/b','/x/local-agent-mode-sessions/1/bin']);
+  assert.equal(cleanPath('/a:/b:/a:/gone:/x/local-agent-mode-sessions/1/bin',p=>have.has(p)),'/a:/b');
+});
+
+/** A small stand-in for launchctl and plutil: it starts and stops the program that a plist names. */
+const fakeLaunchctl=`#!/usr/bin/env node
+const fs=require('fs'),cp=require('child_process'),dir=process.env.FAKE_LAUNCHD,[cmd,target,plist]=process.argv.slice(2);
+const pid=l=>{try{return Number(fs.readFileSync(dir+'/'+l+'.pid','utf8'));}catch{return 0;}};
+const label=t=>t.split('/').pop();
+if(cmd==='print')process.exit(pid(label(target))?0:113);
+if(cmd==='bootout'){const l=label(target),p=pid(l);if(!p)process.exit(3);fs.rmSync(dir+'/'+l+'.pid');try{process.kill(-p,'SIGTERM');}catch{}process.exit(0);}
+if(cmd==='bootstrap'){const x=fs.readFileSync(plist,'utf8'),l=x.match(/<key>Label<\\/key><string>([^<]*)/)[1];
+ if(pid(l))process.exit(5);
+ const args=[...x.match(/<key>ProgramArguments<\\/key><array>(.*?)<\\/array>/s)[1].matchAll(/<string>([^<]*)<\\/string>/g)].map(m=>m[1]);
+ const err=fs.openSync(x.match(/<key>StandardErrorPath<\\/key><string>([^<]*)/)[1],'a');
+ const env={...process.env};const c=cp.spawn(args[0],args.slice(1),{detached:true,stdio:['ignore','ignore',err],env});
+ fs.writeFileSync(dir+'/'+l+'.pid',String(c.pid));c.unref();process.exit(0);}
+process.exit(1);
+`;
+async function scenario(t,{newWorks}){
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'navish-update-'));t.after(()=>{for(const f of fs.readdirSync(home+'/launchd'))try{process.kill(-Number(fs.readFileSync(home+'/launchd/'+f)),'SIGKILL');}catch{}fs.rmSync(home,{recursive:true,force:true});});
+  const base=home+'/.local/share/navish-chatgpt-connector',conf=home+'/.config/agent.json',state=home+'/state',label='io.navish.commander.personal-connector';
+  for(const d of [home+'/launchd',home+'/bin',home+'/.config',state,base+'/releases/old/connector',home+'/Library/LaunchAgents'])fs.mkdirSync(d,{recursive:true});
+  fs.writeFileSync(home+'/bin/launchctl',fakeLaunchctl,{mode:0o755});
+  fs.writeFileSync(home+'/bin/plutil',`#!/bin/sh\nprintf '%s\\n' "$PATH:/not/there"\n`,{mode:0o755});
+  const agent=ok=>`import fs from 'node:fs';const c=JSON.parse(fs.readFileSync(process.argv[2]));process.stderr.write(JSON.stringify({event:'started',server:c.server})+'\\n');${ok?`process.stderr.write(JSON.stringify({event:'channel-ready'})+'\\n');`:''}setInterval(()=>{},1000);`;
+  // A copy of this checkout whose agent only reports whether it connected.
+  const src=home+'/checkout';fs.mkdirSync(src);
+  for(const n of ['src','runtime','connector','package.json','package-lock.json','netlify','netlify.toml'])fs.cpSync(root+n,src+'/'+n,{recursive:true});
+  fs.symlinkSync(fs.realpathSync(root+'node_modules'),src+'/node_modules');
+  fs.writeFileSync(src+'/connector/agent.mjs',agent(newWorks));
+  fs.writeFileSync(base+'/releases/old/connector/agent.mjs',agent(true));
+  const plist=`${home}/Library/LaunchAgents/${label}.plist`,oldServer=base+'/releases/old/src/server.mjs';
+  fs.writeFileSync(conf,JSON.stringify({server:oldServer,stateDir:state,agentToken:'keep-me'}));
+  fs.writeFileSync(plist,`<plist><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array><string>${process.execPath}</string><string>${base}/releases/old/connector/agent.mjs</string><string>${conf}</string></array><key>StandardErrorPath</key><string>${state}/stderr.log</string></dict></plist>`);
+  fs.writeFileSync(base+'/installation.json',JSON.stringify({release:base+'/releases/old'}));
+  fs.writeFileSync(home+'/mac.mjs',`Object.defineProperty(process,'platform',{value:'darwin'});`);
+  const env={...process.env,HOME:home,FAKE_LAUNCHD:home+'/launchd',PATH:home+'/bin:'+process.env.PATH,NAVISH_CONNECT_WAIT_MS:'3000'};
+  assert.equal(spawnSync('launchctl',['bootstrap','gui/0',plist],{env}).status,0);
+  const before=fs.readFileSync(plist,'utf8');
+  const r=spawnSync(process.execPath,['--import',pathToFileURL(home+'/mac.mjs').href,src+'/connector/update-agent.mjs',conf],{env,encoding:'utf8'});
+  assert.equal(r.status,0,r.stderr);
+  for(const end=Date.now()+30000;Date.now()<end&&!fs.existsSync(base+'/last-update.json');)await sleep(100);
+  await sleep(300);
+  const alive=()=>{try{process.kill(Number(fs.readFileSync(home+'/launchd/'+label+'.pid')),0);return true;}catch{return false;}};
+  return {result:JSON.parse(fs.readFileSync(base+'/last-update.json')),started:JSON.parse(r.stdout),config:JSON.parse(fs.readFileSync(conf)),plist:fs.readFileSync(plist,'utf8'),before,base,oldServer,alive:alive(),log:fs.readFileSync(state+'/stderr.log','utf8')};
+}
+test('an update takes over only after the new connector has connected',async t=>{
+  const s=await scenario(t,{newWorks:true});
+  assert.equal(s.result.state,'updated',JSON.stringify(s.result));assert.ok(s.alive);
+  assert.equal(s.config.server,s.started.release+'/src/server.mjs');assert.equal(s.config.agentToken,'keep-me');
+  assert.equal(fs.realpathSync(s.base+'/current'),fs.realpathSync(s.started.release));
+  assert.match(s.plist,/<string>Interactive<\/string>/);assert.doesNotMatch(s.plist,/not\/there|LowPriorityIO|<key>Nice/);
+});
+test('an update that does not connect goes back to the previous connector by itself',async t=>{
+  const s=await scenario(t,{newWorks:false});
+  assert.equal(s.result.state,'rolled-back',JSON.stringify(s.result));assert.ok(s.alive);
+  assert.equal(s.config.server,s.oldServer);assert.equal(s.config.agentToken,'keep-me');assert.equal(s.plist,s.before);
+  assert.ok(!fs.existsSync(s.base+'/current'));
+  assert.ok(s.log.trimEnd().endsWith('{"event":"channel-ready"}'));
+});
