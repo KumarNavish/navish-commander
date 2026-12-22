@@ -1,12 +1,73 @@
-import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import {promisify} from 'node:util';
 import {canonical,toolResult} from './queue.mjs';
 import {sha} from './auth.mjs';
-import {atomicWrite} from '../runtime/app/src/util.mjs';
+import catalog from './catalog.json' with {type:'json'};
 
-function save(file,value){
-  atomicWrite(file,JSON.stringify(value));
+const gzip=promisify(zlib.gzip);
+const gunzip=promisify(zlib.gunzip);
+const JOURNAL_FILE_RE=/^([a-f0-9]{64})\.json(\.gz)?$/;
+const READ_ONLY_TOOLS=new Set(catalog.tools.filter(t=>t.annotations?.readOnlyHint===true).map(t=>t.name));
+export const DEFAULT_READ_COMPRESS_THRESHOLD_BYTES=4096;
+
+async function atomicWriteBufferAsync(file,data,{sync=false}={}){
+  const tmp=`${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  const fh=await fsp.open(tmp,'w',0o600);
+  try{
+    await fh.writeFile(data);
+    if(sync)await fh.sync();
+  }finally{
+    await fh.close();
+  }
+  await fsp.rename(tmp,file);
 }
+
+async function loadRecord(stateDir,id){
+  const jsonFile=path.join(stateDir,id+'.json');
+  try{
+    return JSON.parse(await fsp.readFile(jsonFile,'utf8'));
+  }catch(err){
+    if(err?.code!=='ENOENT')throw err;
+  }
+  const gzFile=jsonFile+'.gz';
+  try{
+    const raw=await fsp.readFile(gzFile);
+    return JSON.parse((await gunzip(raw)).toString('utf8'));
+  }catch(err){
+    if(err?.code==='ENOENT')return null;
+    throw err;
+  }
+}
+
+async function saveFinishedRecord(stateDir,id,record,{mutating,compressThresholdBytes=DEFAULT_READ_COMPRESS_THRESHOLD_BYTES}={}){
+  const jsonFile=path.join(stateDir,id+'.json');
+  const serialized=JSON.stringify(record);
+  const state=record.response?.structuredContent?.state;
+  const opState=record.response?.structuredContent?.operationState;
+  const uncertain=state==='uncertain'||opState==='uncertain';
+  // Mutating receipts and uncertain records are ALWAYS persisted verbatim as
+  // uncompressed .json with fsync durability before upload acknowledgement.
+  if(mutating||uncertain){
+    await atomicWriteBufferAsync(jsonFile,Buffer.from(serialized,'utf8'),{sync:true});
+    return;
+  }
+  // Completed read-only results do not require write-ahead fsync; compress
+  // large payloads transparently into .json.gz to prevent multi-GB growth.
+  const byteLen=Buffer.byteLength(serialized,'utf8');
+  if(byteLen>=compressThresholdBytes){
+    const compressed=await gzip(Buffer.from(serialized,'utf8'),{level:1});
+    if(compressed.byteLength<byteLen){
+      await atomicWriteBufferAsync(jsonFile+'.gz',compressed,{sync:false});
+      // Remove any legacy uncompressed copy if present.
+      await fsp.unlink(jsonFile).catch(err=>{if(err?.code!=='ENOENT')throw err;});
+      return;
+    }
+  }
+  await atomicWriteBufferAsync(jsonFile,Buffer.from(serialized,'utf8'),{sync:false});
+}
+
 function correlate(job,response){
   let value=response?.structuredContent;
   if(!value){try{value=JSON.parse(response.content.find(c=>c.type==='text').text);}catch{}}
@@ -22,12 +83,13 @@ function correlate(job,response){
   return {...response,...toolResult(correlated,response.isError===true),
     content:[{type:'text',text:JSON.stringify(correlated)},...(response.content??[]).filter(c=>c.type!=='text')]};
 }
-export async function executeJournaledJob({job,stateDir,call,upload,now=()=>Date.now()}){
+
+export async function executeJournaledJob({job,stateDir,call,upload,now=()=>Date.now(),compressThresholdBytes=DEFAULT_READ_COMPRESS_THRESHOLD_BYTES}){
   if(!/^[a-f0-9]{64}$/.test(job.id??'')||sha(canonical({name:job.name,args:job.args}))!==job.fingerprint||
     !Number.isSafeInteger(job.expiresAt)||typeof job.mutating!=='boolean'||
     (job.mutating&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(job.args?.callId??'')||job.id!==sha('mutation:'+job.args.callId))))throw Error('INVALID_JOB');
   const file=path.join(stateDir,job.id+'.json');
-  let record=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null;
+  let record=await loadRecord(stateDir,job.id);
   if(record&&record.fingerprint!==job.fingerprint)throw Error('JOURNAL_CONFLICT');
   if(!record?.response){
     let response;
@@ -39,13 +101,127 @@ export async function executeJournaledJob({job,stateDir,call,upload,now=()=>Date
     }else if(now()>job.expiresAt){
       response=toolResult({state:'expired',code:'NOT_DISPATCHED',dispatched:false,operationId:job.id,retrySafe:false},true);
     }else{
-      save(file,{id:job.id,fingerprint:job.fingerprint,state:'running',startedAt:now()});
+      // Write-ahead fsync is mandatory before dispatching any mutating job.
+      // Async fs.promises runs fsync on the libuv threadpool so concurrent
+      // read-only calls are never blocked on the JS event loop, while strictly
+      // completing fsync + atomic rename before call() is invoked.
+      if(job.mutating){
+        const running=Buffer.from(JSON.stringify({id:job.id,fingerprint:job.fingerprint,mutating:true,state:'running',startedAt:now()}),'utf8');
+        await atomicWriteBufferAsync(file,running,{sync:true});
+      }
       try{response=await call(job.name,job.args);}
       catch{response=toolResult({state:'uncertain',operationId:job.id,callId:job.args.callId??null,code:'MCP_RESPONSE_NOT_OBSERVED',retrySafe:false},true);}
     }
     response=correlate(job,response);
-    record={id:job.id,fingerprint:job.fingerprint,state:'finished',response};save(file,record);
+    record={id:job.id,fingerprint:job.fingerprint,mutating:job.mutating,state:'finished',finishedAt:now(),response};
+    await saveFinishedRecord(stateDir,job.id,record,{mutating:job.mutating,compressThresholdBytes});
   }
   await upload({id:job.id,fingerprint:job.fingerprint,response:record.response});
   return record.response;
+}
+
+function isProvablyCompletedReadOnly(record){
+  if(!record||typeof record!=='object'||record.state!=='finished'||!record.response)return false;
+  const sc=record.response?.structuredContent;
+  if(!sc||typeof sc!=='object')return false;
+  if(sc.state==='uncertain'||sc.operationState==='uncertain')return false;
+  if(record.mutating===true)return false;
+  if(record.mutating===false)return true;
+  // Legacy records without an explicit `mutating` flag: only treat as read-only
+  // when there is no mutation callId AND the tool is provably read-only in catalog.
+  const op=sc.connectorOperation;
+  if(!op||typeof op!=='object'||op.callId)return false;
+  return typeof op.toolName==='string'&&READ_ONLY_TOOLS.has(op.toolName);
+}
+
+/**
+ * Safely compact completed read-only journal entries in stateDir.
+ * NEVER deletes or modifies active ('running'), queued, mutating, uncertain,
+ * non-journal, or unparseable files.
+ */
+export async function compactJournal({
+  stateDir,
+  maxAgeMs=7*24*60*60*1000,
+  maxReadBytes=64*1024*1024,
+  maxReadFiles=2000,
+  compressThresholdBytes=DEFAULT_READ_COMPRESS_THRESHOLD_BYTES,
+  dryRun=false,
+  now=()=>Date.now(),
+}){
+  const entries=await fsp.readdir(stateDir,{withFileTypes:true});
+  const currentNow=now();
+  let scanned=0,preserved=0,compressed=0,removed=0,bytesBefore=0,bytesAfter=0;
+  const retainedReads=[];
+
+  for(const ent of entries){
+    if(!ent.isFile())continue;
+    const match=JOURNAL_FILE_RE.exec(ent.name);
+    if(!match)continue;
+    scanned++;
+    const filePath=path.join(stateDir,ent.name);
+    const isGz=Boolean(match[2]);
+    let stat;
+    try{stat=await fsp.stat(filePath);}catch{continue;}
+    bytesBefore+=stat.size;
+
+    let record;
+    try{
+      const raw=await fsp.readFile(filePath);
+      const text=isGz?(await gunzip(raw)).toString('utf8'):raw.toString('utf8');
+      record=JSON.parse(text);
+    }catch{
+      // Never delete or alter unreadable/corrupted records.
+      preserved++;
+      bytesAfter+=stat.size;
+      continue;
+    }
+
+    if(!isProvablyCompletedReadOnly(record)){
+      preserved++;
+      bytesAfter+=stat.size;
+      continue;
+    }
+
+    const finishedAt=Number.isFinite(record.finishedAt)?record.finishedAt:stat.mtimeMs;
+    const ageMs=currentNow-finishedAt;
+    if(ageMs>maxAgeMs){
+      if(!dryRun)await fsp.unlink(filePath).catch(err=>{if(err?.code!=='ENOENT')throw err;});
+      removed++;
+      continue;
+    }
+
+    let finalPath=filePath,finalSize=stat.size;
+    if(!isGz&&stat.size>=compressThresholdBytes){
+      const rawBuf=await fsp.readFile(filePath);
+      const gzBuf=await gzip(rawBuf,{level:1});
+      if(gzBuf.byteLength<stat.size){
+        if(!dryRun){
+          const gzPath=filePath+'.gz';
+          await atomicWriteBufferAsync(gzPath,gzBuf,{sync:false});
+          await fsp.unlink(filePath).catch(err=>{if(err?.code!=='ENOENT')throw err;});
+          finalPath=gzPath;
+        }
+        finalSize=gzBuf.byteLength;
+        compressed++;
+      }
+    }
+    retainedReads.push({filePath:finalPath,size:finalSize,finishedAt});
+  }
+
+  // Enforce bounded read-only retention (oldest completed reads evicted first).
+  retainedReads.sort((a,b)=>a.finishedAt-b.finishedAt);
+  let readBytes=retainedReads.reduce((sum,r)=>sum+r.size,0);
+  let readCount=retainedReads.length;
+  for(const item of retainedReads){
+    if(readBytes<=maxReadBytes&&readCount<=maxReadFiles){
+      bytesAfter+=item.size;
+      continue;
+    }
+    if(!dryRun)await fsp.unlink(item.filePath).catch(err=>{if(err?.code!=='ENOENT')throw err;});
+    readBytes-=item.size;
+    readCount--;
+    removed++;
+  }
+
+  return {scanned,preserved,compressed,removed,bytesBefore,bytesAfter,bytesSaved:Math.max(0,bytesBefore-bytesAfter),dryRun};
 }

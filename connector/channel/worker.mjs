@@ -6,6 +6,9 @@ import {decodeChannelMessage} from '../channel-codec.mjs';
 
 const ID=/^[a-f0-9]{64}$/,CALL=/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
 const PUBLIC_PATHS=new Set(['/mcp','/.well-known/oauth-protected-resource','/.well-known/oauth-authorization-server','/oauth/register','/oauth/authorize','/oauth/token']);
+const TOOLS=new Map(catalog.tools.map(t=>[t.name,t]));
+const MAX_DO_INFLIGHT=24;
+const LEGACY_INFLIGHT=4;
 const canonical=x=>Array.isArray(x)?'['+x.map(canonical).join(',')+']':x&&typeof x==='object'?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x);
 const sha=async x=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(x))),v=>v.toString(16).padStart(2,'0')).join('');
 const result=(v,isError=false)=>({content:[{type:'text',text:JSON.stringify(v)}],structuredContent:v,isError});
@@ -70,44 +73,77 @@ export class CommanderChannel extends DurableObject {
   async dispatch(){
     const ws=this.agent();if(!ws)return;
     const a=ws.deserializeAttachment();
-    const slots=4-a.inflight.length;
+    const cap=Number.isInteger(a.maxInflight)?Math.min(Math.max(1,a.maxInflight),MAX_DO_INFLIGHT):LEGACY_INFLIGHT;
+    const slots=cap-a.inflight.length;
     if(slots<=0)return;
+    // Reserve up to 4 fast-read slots when capacity >= 8 so read-only calls
+    // never stall behind a burst of slow mutations.
+    const reservedReads=cap>=8?Math.min(4,Math.floor(cap/4)):0;
+    const maxMutating=cap-reservedReads;
+    let inflightMutating=0;
+    if(reservedReads>0&&a.inflight.length){
+      const inPlaceholders=a.inflight.map(()=>'?').join(',');
+      const activeRows=this.ctx.storage.sql.exec('SELECT job FROM jobs WHERE id IN ('+inPlaceholders+')',...a.inflight).toArray();
+      for(const r of activeRows){if(JSON.parse(r.job).mutating)inflightMutating++;}
+    }
     const exclusion=a.inflight.length?' AND id NOT IN ('+a.inflight.map(()=>'?').join(',')+')':'';
-    const rows=this.ctx.storage.sql.exec('SELECT id,job FROM jobs WHERE response IS NULL'+exclusion+' ORDER BY created LIMIT ?',...a.inflight,slots).toArray();
+    const fetchLimit=Math.min(slots+16,40);
+    const rows=this.ctx.storage.sql.exec('SELECT id,job FROM jobs WHERE response IS NULL'+exclusion+' ORDER BY created LIMIT ?',...a.inflight,fetchLimit).toArray();
+    if(!rows.length)return;
+    const reads=[],writes=[];
     for(const row of rows){
       const job=JSON.parse(row.job);
+      (job.mutating?writes:reads).push({id:row.id,job});
+    }
+    const selected=[];
+    // Prioritize read-only jobs first, then fill up to maxMutating with writes.
+    for(const item of reads){
+      if(selected.length>=slots)break;
+      selected.push(item);
+    }
+    for(const item of writes){
+      if(selected.length>=slots||inflightMutating>=maxMutating)break;
+      selected.push(item);
+      inflightMutating++;
+    }
+    let dirty=false;
+    for(const {id,job} of selected){
       // Expiry is decided by the local journal: a previously executed request
       // can have a retained result even after its initial dispatch deadline.
-      a.inflight.push(row.id);ws.serializeAttachment(a);
+      a.inflight.push(id);dirty=true;
       try{ws.send(JSON.stringify({type:'job',job}));}
-      catch{a.ready=false;ws.serializeAttachment(a);break;}
+      catch{a.ready=false;break;}
     }
+    if(dirty)ws.serializeAttachment(a);
   }
-  async fetch(req){
-    const path=new URL(req.url).pathname;
-    if(PUBLIC_PATHS.has(path))return createHandler({origin:this.env.CONNECTOR_ORIGIN,secret:this.env.CONNECTOR_SECRET,
+  getPublicHandler(){
+    return this.publicHandler??=createHandler({origin:this.env.CONNECTOR_ORIGIN,secret:this.env.CONNECTOR_SECRET,
       ownerPasswordHash:this.env.CONNECTOR_OWNER_PASSWORD_HASH,agentToken:this.env.AGENT_TOKEN,store:this.authStore,catalog,buildInfo:build,
       extraRedirects:this.env.CONNECTOR_OAUTH_REDIRECT_URIS,
-      queueOverride:{receipt:async id=>this.receipt(id),invoke:async(name,args)=>{
-        const tool=catalog.tools.find(t=>t.name===name);if(!tool)throw Error('UNKNOWN_TOOL');
+      queueOverride:{receipt:async id=>this.receipt(id),invoke:async(name,args,signal)=>{
+        const tool=TOOLS.get(name);if(!tool)throw Error('UNKNOWN_TOOL');
         const mutating=tool.annotations?.readOnlyHint!==true;
         if(mutating&&!CALL.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
         const id=await sha(mutating?'mutation:'+args.callId:crypto.randomUUID()),now=Date.now();
         const job={id,name,args,mutating,fingerprint:await sha(canonical({name,args})),createdAt:now,expiresAt:now+600000};
-        const response=await this.fetch(new Request('https://channel.internal/invoke',{method:'POST',body:JSON.stringify(job),signal:req.signal}));
+        const response=await this.fetch(new Request('https://channel.internal/invoke',{method:'POST',body:JSON.stringify(job),...(signal?{signal}:{})}));
         if(!response.ok)throw Error('CHANNEL_RESPONSE_NOT_OBSERVED');return response.json();
-      }}})(req);
+      }}});
+  }
+  async fetch(req){
+    const path=new URL(req.url).pathname;
+    if(PUBLIC_PATHS.has(path))return this.getPublicHandler()(req);
     if(path==='/agent'){
       for(const old of this.ctx.getWebSockets('agent')){const a=old.deserializeAttachment();old.serializeAttachment({...a,ready:false});old.close(1000,'Reconnected');}
       const [client,server]=Object.values(new WebSocketPair());
-      this.ctx.acceptWebSocket(server,['agent']);server.serializeAttachment({ready:false,seen:Date.now(),inflight:[]});
+      this.ctx.acceptWebSocket(server,['agent']);server.serializeAttachment({ready:false,seen:Date.now(),maxInflight:LEGACY_INFLIGHT,inflight:[]});
       return new Response(null,{status:101,webSocket:client,headers:{'sec-websocket-protocol':'navish-agent'}});
     }
     try{
       const b=await body(req);
       if(path==='/status')return json({online:!!this.agent(),pending:this.ctx.storage.sql.exec('SELECT count(*) AS n FROM jobs WHERE response IS NULL').one().n,connector:build});
       if(path==='/receipt'){if(!ID.test(b.id??''))return json({error:'INVALID_OPERATION_ID'},400);return json(this.receipt(b.id));}
-      const tool=catalog.tools.find(t=>t.name===b.name),mutating=tool?.annotations?.readOnlyHint!==true;
+      const tool=TOOLS.get(b.name),mutating=tool?.annotations?.readOnlyHint!==true;
       if(!tool||!ID.test(b.id??'')||!b.args||b.mutating!==mutating||!Number.isSafeInteger(b.expiresAt)||!Number.isSafeInteger(b.createdAt)||
         b.fingerprint!==await sha(canonical({name:b.name,args:b.args}))||
         (mutating&&(!CALL.test(b.args.callId??'')||b.id!==await sha('mutation:'+b.args.callId))))return json({error:'INVALID_JOB'},400);
@@ -143,7 +179,11 @@ export class CommanderChannel extends DurableObject {
   async webSocketMessage(ws,message){
     try{
       const b=await decodeChannelMessage(message),a=ws.deserializeAttachment();
-      if(b.type==='ready'){a.ready=true;a.seen=Date.now();ws.serializeAttachment(a);ws.send(JSON.stringify({type:'ready'}));await this.dispatch();return;}
+      if(b.type==='ready'){
+        a.ready=true;a.seen=Date.now();
+        a.maxInflight=Number.isInteger(b.maxInflight)?Math.min(Math.max(1,b.maxInflight),MAX_DO_INFLIGHT):LEGACY_INFLIGHT;
+        ws.serializeAttachment(a);ws.send(JSON.stringify({type:'ready',maxInflight:a.maxInflight}));await this.dispatch();return;
+      }
       if(!a.ready)throw Error('STALE_CONNECTION');
       a.seen=Date.now();ws.serializeAttachment(a);
       if(b.type==='ping'){ws.send(JSON.stringify({type:'pong'}));await this.dispatch();return;}

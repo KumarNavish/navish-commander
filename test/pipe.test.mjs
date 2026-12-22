@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {paths,ensureBase} from '../runtime/app/src/config.mjs';
-import {startProcessTool,readProcessOutputTool,interactProcessTool,terminateProcessTool} from '../runtime/app/src/process.mjs';
+import {startProcessTool,readProcessOutputTool,interactProcessTool,terminateProcessTool,listSessionsTool,compactCompletedSessions} from '../runtime/app/src/process.mjs';
 import {agentBatchStartTool,agentBatchCollectTool} from '../runtime/app/src/agents.mjs';
 
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -98,4 +98,36 @@ test('lost supervisor acknowledgement never falls back to signalling a stale PID
     assert.equal(innocent.exitCode,null);assert.equal(innocent.signalCode,null);
     assert.doesNotThrow(()=>process.kill(innocent.pid,0));
   }finally{const closed=new Promise(resolve=>innocent.once('close',resolve));innocent.kill();await closed;}
+});
+
+test('compactCompletedSessions archives only old terminal sessions and never touches active or uncertain dirs',()=>{
+  const {home,P}=setup();
+  try{
+    const mk=(id,metaObj,ageMs)=>{
+      const d=path.join(P.sessionsDir,id);fs.mkdirSync(d,{recursive:true});
+      if(metaObj)fs.writeFileSync(path.join(d,'meta.json'),JSON.stringify({sessionId:id,...metaObj}));
+      else fs.writeFileSync(path.join(d,'launch.json'),JSON.stringify({version:1,sessionId:id}));
+      const t=new Date(Date.now()-ageMs);fs.utimesSync(d,t,t);
+    };
+    const old=10*86400*1000;
+    mk('old-done',{state:'completed',exitCode:0},old);
+    mk('old-fail',{state:'failed',exitCode:1},old);
+    mk('old-running',{state:'running',pid:process.pid},old);
+    mk('old-uncertain',{state:'uncertain'},old);
+    mk('old-nometa',null,old);
+    mk('recent-done',{state:'completed',exitCode:0},1000);
+    const res=compactCompletedSessions(P,{maxAgeMs:7*86400*1000,keepNewest:1,archive:true});
+    assert.equal(res.compacted,2);
+    assert.equal(res.skippedActiveOrUncertain,3);
+    assert.equal(fs.existsSync(path.join(P.sessionsDir,'old-done')),false);
+    assert.equal(fs.existsSync(path.join(P.stateRoot,'sessions-archive','old-done','meta.json')),true);
+    assert.equal(fs.existsSync(path.join(P.sessionsDir,'old-fail')),false);
+    assert.equal(fs.existsSync(path.join(P.sessionsDir,'old-running')),true);
+    assert.equal(fs.existsSync(path.join(P.sessionsDir,'old-uncertain')),true);
+    assert.equal(fs.existsSync(path.join(P.sessionsDir,'old-nometa')),true);
+    assert.equal(fs.existsSync(path.join(P.sessionsDir,'recent-done')),true);
+    const listed=listSessionsTool({limit:10},P);
+    assert.equal(listed.total,4);
+    assert.equal(listed.sessions[0].sessionId,'recent-done');
+  }finally{fs.rmSync(home,{recursive:true,force:true});}
 });

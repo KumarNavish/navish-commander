@@ -39,7 +39,10 @@ export async function startSearchTool(args,P,config){
   const runner=fileURLToPath(new URL('./search-runner.mjs',import.meta.url));
   // Reuse the existing supervised, write-ahead process launcher. Reconnects
   // never create another scan or truncate already published results.
-  await startProcessTool({sessionId:'search-'+args.sessionId,command:[node.executable,runner,dir].map(shellQuote).join(' '),cwd:dir,transport:'pipe',timeout_ms:0},P);
+  // Direct-exec avoids an unnecessary login shell startup; a brief initial wait
+  // lets fast ripgrep scans complete in one round-trip while long scans stream.
+  await startProcessTool({sessionId:'search-'+args.sessionId,command:[node.executable,runner,dir].map(shellQuote).join(' '),
+    _directExec:[node.executable,runner,dir],cwd:dir,transport:'pipe',timeout_ms:Math.min(150,request.timeout_ms)},P);
   return getSearchResultsTool({sessionId:args.sessionId,length:20},P);
 }
 export function getSearchResultsTool(args,P){
@@ -47,17 +50,19 @@ export function getSearchResultsTool(args,P){
   let text='';try{text=fs.readFileSync(path.join(dir,'results.jsonl'),'utf8');}catch(e){if(e.code!=='ENOENT')throw e;}
   // A reader can see the writer between bytes of a record. Only expose complete
   // newline-terminated records, with stable pagination across reconnections.
-  const end=text.lastIndexOf('\n'),rows=end<0?[]:text.slice(0,end).split('\n').filter(Boolean).map(x=>JSON.parse(x));
+  // Parse only the requested slice instead of JSON.parsing every result line.
+  const end=text.lastIndexOf('\n'),rawLines=end<0?[]:text.slice(0,end).split('\n').filter(Boolean);
   const requested=args.offset??0,length=args.length??100;
   if(!Number.isSafeInteger(requested)||!Number.isSafeInteger(length)||length<1||length>1000)throw new Error('invalid search pagination');
-  const offset=requested<0?Math.max(0,rows.length+requested):requested;
+  const offset=requested<0?Math.max(0,rawLines.length+requested):requested;
   const results=[];let bytes=0;
-  for(const row of rows.slice(offset,requested<0?undefined:offset+length)){
-    const size=Buffer.byteLength(JSON.stringify(row));if(bytes+size>65536)break;bytes+=size;results.push(row);
+  for(const raw of rawLines.slice(offset,requested<0?undefined:offset+length)){
+    const row=JSON.parse(raw);
+    const size=Buffer.byteLength(raw);if(bytes+size>65536)break;bytes+=size;results.push(row);
   }
   const nextOffset=offset+results.length;
-  return {...current,results,totalResults:rows.length,offset,nextOffset,
-    hasMore:nextOffset<rows.length||['running','launching','uncertain'].includes(current.state)};
+  return {...current,results,totalResults:rawLines.length,offset,nextOffset,
+    hasMore:nextOffset<rawLines.length||['running','launching','uncertain'].includes(current.state)};
 }
 export async function stopSearchTool(args,P){
   const current=status(P,args.sessionId);

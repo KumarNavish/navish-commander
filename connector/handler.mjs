@@ -77,7 +77,7 @@ export function createHandler({origin,secret,ownerPasswordHash,agentToken,store,
             if((!!args.operationId===!!callId)||(callId&&!callIdPattern.test(callId)))throw Error('INVALID_OPERATION_ID');
             return await queue.receipt(args.operationId??sha('mutation:'+callId));
           }
-          return await queue.invoke(r.params.name,args);
+          return await queue.invoke(r.params.name,args,req.signal);
         }catch(e){
           if(['UNKNOWN_TOOL','STABLE_CALL_ID_REQUIRED','CALL_ID_CONFLICT','INVALID_OPERATION_ID'].includes(e.message))
             return toolResult({state:'failed',code:e.message,dispatched:false,retrySafe:false},true);

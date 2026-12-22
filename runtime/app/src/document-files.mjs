@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {allowed,readFileTool,writeFileTool,editBlockTool,getFileInfoTool} from './files.mjs';
+import {allowed,readFileTool,readFileToolAsync,writeFileTool,editBlockTool,getFileInfoTool} from './files.mjs';
 import {atomicWrite} from './util.mjs';
 
 const MAX_FILE=16*1024*1024;
@@ -118,7 +118,7 @@ export async function warmDocumentEngines(pause=async()=>{}){
 }
 export async function readDocument(args,config){
   if(!args.isUrl&&!path.isAbsolute(args.path))throw Error('Local file path must be absolute');
-  if(!args.isUrl&&!formats.has(extension(args.path)))return readFileTool(args,config);
+  if(!args.isUrl&&!formats.has(extension(args.path)))return readFileToolAsync(args,config);
   let p,ext,downloaded;
   if(args.isUrl){
     downloaded=await download(args.path);ext=extension(new URL(downloaded.url).pathname);
@@ -145,8 +145,19 @@ export async function readDocument(args,config){
   finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
 export async function readDocuments(args,config){
-  // Sequential reads bound parser memory; each file has an independent outcome.
-  const files=[];for(const p of args.paths){try{files.push(await readDocument({path:p,maxBytes:args.maxBytes,length:200},config));}catch(e){files.push({path:p,error:e.message});}}
+  const list=args.paths||[];
+  const files=new Array(list.length);
+  const hasHeavy=list.some(p=>formats.has(extension(p)));
+  // Bounded parallel I/O for plain files; tight cap when heavy document parsers are present.
+  const concurrency=Math.min(list.length,hasHeavy?2:8);
+  let next=0;
+  await Promise.all(Array.from({length:concurrency},async()=>{
+    while(next<list.length){
+      const idx=next++,p=list[idx];
+      try{files[idx]=await readDocument({path:p,maxBytes:args.maxBytes,length:200},config);}
+      catch(e){files[idx]={path:p,error:e.message};}
+    }
+  }));
   return {files};
 }
 

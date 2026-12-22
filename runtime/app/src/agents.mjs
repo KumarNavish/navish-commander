@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { ensureDir, readJson, writeJson, nowIso, isSafeId, sleep } from './util.mjs';
 import { withStateTransaction } from './state-lock.mjs';
-import { startProcessTool, readProcessOutputTool, inspectProcessSession, interactProcessTool, terminateProcessTool, blockedCommand, effectiveBlockedCommands } from './process.mjs';
+import { startProcessTool, readProcessOutputTool, readOutputWindow, inspectProcessSession, interactProcessTool, terminateProcessTool, blockedCommand, effectiveBlockedCommands } from './process.mjs';
 
 function batchesRoot(P){const d=path.join(P.stateRoot,'agent-batches');ensureDir(d);return d}
 function batchPath(P,id){return path.join(batchesRoot(P),validId(id,'batch id')+'.json')}
@@ -66,7 +66,7 @@ function workerSnapshot(w,P,tailBytes=4096){
   try{
     if(w.sessionId){
       observed=inspectProcessSession(w.sessionId,P);
-      if(observed.pid&&tailBytes!==null)observed=readProcessOutputTool({sessionId:w.sessionId,offset:-tailBytes,maxBytes:tailBytes},P);
+      if(observed.pid&&tailBytes!==null)observed={...observed,...readOutputWindow(observed.outputFile,-tailBytes,tailBytes)};
       else if(w.launchError&&observed.state==='unsubmitted')observed={...observed,state:'failed'};
     }else if(w.pid)observed=readProcessOutputTool({pid:w.pid,offset:-tailBytes,maxBytes:tailBytes},P);
     else observed={state:w.launchError?'failed':'unknown'};
@@ -92,15 +92,18 @@ async function collectWithWait(args,P,defaults={}){
   const wait=bounded(args.wait_ms,0,0,300000,'batch wait'),poll=bounded(args.poll_ms,25,25,2000,'batch poll');
   const tail=bounded(args.maxBytesPerWorker??args.tailBytes,defaults.tail??65536,1,4*1024*1024,'worker output limit');
   const total=bounded(args.maxTotalBytes,1048576,1,4*1024*1024,'batch output limit');
-  const deadline=Date.now()+wait;let snapshot;
+  const deadline=Date.now()+wait;
+  let batch=loadBatch(P,args.batchId),snapshot,stepPoll=Math.min(poll,5);
   for(;;){
     // Only a worker's process state can keep the wait open. Hash and read
     // artifacts once, for the returned snapshot.
-    snapshot=summarize(loadBatch(P,args.batchId),P,null,total);
+    snapshot=summarize(batch,P,null,total);
     if(!['running','accepted'].includes(snapshot.state)||Date.now()>=deadline)break;
-    await sleep(Math.min(poll,deadline-Date.now()));
+    await sleep(Math.min(stepPoll,Math.max(1,deadline-Date.now())));
+    if(stepPoll<poll)stepPoll=Math.min(poll,stepPoll*2);
+    if(snapshot.state==='accepted')batch=loadBatch(P,args.batchId);
   }
-  return {...summarize(loadBatch(P,args.batchId),P,tail,total),waitExpired:wait>0&&['running','accepted'].includes(snapshot.state)};
+  return {...summarize(batch,P,tail,total),waitExpired:wait>0&&['running','accepted'].includes(snapshot.state)};
 }
 
 export async function agentBatchStartTool(args,P,config={}){

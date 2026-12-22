@@ -10,9 +10,11 @@ import { inspectProcessSession, prepareProcessRuntime, prepareNodeRuntime } from
 import { warmDocumentEngines } from '../runtime/app/src/document-files.mjs';
 
 const P = ensureBase(paths());
-// Include dependency discovery in MCP initialization rather than repeating the
-// OS interpreter launcher in each independently durable worker.
-const pythonRuntime=prepareProcessRuntime();
+// Resolve plain Node runtime cheaply at startup; defer Python discovery until
+// a PTY worker or device/config inspection requests it so cold MCP startup
+// avoids spawning python3 synchronously.
+let pythonRuntime=null;
+const getPythonRuntime=()=>pythonRuntime||(pythonRuntime=prepareProcessRuntime());
 const nodeRuntime=prepareNodeRuntime();
 const id = z.string().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const absolutePath = z.string().min(1).max(4096).startsWith('/');
@@ -105,9 +107,12 @@ async function execute(tool,{device:target,callId,...args}) {
 }
 
 register('commander_devices','Use this to discover exact paired device IDs before execution.',{},true,
-  async()=>({state:'completed',devices:devicesCommand(P),platform:process.platform,
-    processRuntime:{pythonAvailable:pythonRuntime.available,pythonVersion:pythonRuntime.version??null,...(pythonRuntime.reason?{pythonReason:pythonRuntime.reason}:{}),
-      nodeAvailable:nodeRuntime.available,nodeExecutable:nodeRuntime.executable??null,nodeVersion:nodeRuntime.version??null,...(nodeRuntime.reason?{nodeReason:nodeRuntime.reason}:{})}}));
+  async()=>{
+    const py=getPythonRuntime();
+    return {state:'completed',devices:devicesCommand(P),platform:process.platform,
+      processRuntime:{pythonAvailable:py.available,pythonVersion:py.version??null,...(py.reason?{pythonReason:py.reason}:{}),
+        nodeAvailable:nodeRuntime.available,nodeExecutable:nodeRuntime.executable??null,nodeVersion:nodeRuntime.version??null,...(nodeRuntime.reason?{nodeReason:nodeRuntime.reason}:{})}};
+  });
 register('commander_ping','Confirm Commander on the selected device is reachable and measure round-trip time.',{device},true,args=>execute('ping',args));
 register('commander_receipt','Use this after a missing response to inspect a local call without re-executing it. A receipt is not current worker state.',{callId:id},true,async({callId})=>{
   recoverRunningReceipts(P);
@@ -223,6 +228,10 @@ register('commander_browser_workflow','Use this for an authorized bounded Ego Li
 
 await server.connect(new StdioServerTransport());
 // Hosts that load modules slowly (Electron utility processes) otherwise pay
-// several seconds inside the first document call of a chat turn.
-setTimeout(()=>{warmDocumentEngines(()=>new Promise(resolve=>setTimeout(resolve,250))).catch(()=>{});},200);
+// several seconds inside the first document call of a chat turn. On plain Node
+// hosts keep heavy document engines 100% lazy to avoid startup CPU & RAM bloat.
+if(process.versions.electron||process.env.NAVISH_WARM_DOCUMENTS==='1'){
+  const warmTimer=setTimeout(()=>{warmDocumentEngines(()=>new Promise(resolve=>setTimeout(resolve,250))).catch(()=>{});},200);
+  warmTimer.unref();
+}
 process.stdin.on('end',async()=>{await server.close();closeStateTransactions();});

@@ -16,64 +16,154 @@ function isProbablyText(buf){
   for(let i=0;i<n;i++){const c=buf[i]; if(c===0) return false; if(c<9 || (c>13&&c<32)) bad++;}
   return !n || bad/n<0.01;
 }
-export function readFileTool(args,config){
-  const p=allowed(args.path,config); const st=fs.statSync(p); if(!st.isFile()) throw new Error('not a file');
+function formatTextWindow(p,st,offset,requestedOffset,length,max,b,read,startPosition){
+  let bytes=Math.min(read,max);
+  const atEnd=startPosition+bytes>=st.size||read<b.length;
+  // Do not split a CRLF separator or emit a replacement for a UTF-8 code
+  // point whose remaining bytes lie beyond this response's byte budget.
+  if(!atEnd&&bytes&&b[bytes-1]===13&&b[bytes]===10)bytes--;
+  const decoder=new StringDecoder('utf8');
+  const text=decoder.write(b.subarray(0,bytes))+(atEnd?decoder.end():'');
+  const lines=text.split(/\r?\n/);
+  if(!atEnd&&(!text||text.endsWith('\n')))lines.pop();
+  const completeLines=atEnd?lines.length:(text.match(/\n/g)||[]).length;
+  // Negative offsets historically return the whole tail, ignoring length.
+  const count=requestedOffset<0?null:length;
+  const selected=count===null?lines:lines.slice(0,count);
+  const partialLastLine=!atEnd&&!!text&&!text.endsWith('\n')&&selected.length===lines.length;
+  const hasMore=!atEnd||selected.length<lines.length;
+  return {path:p,type:'text',content:selected.join('\n'),size:st.size,
+    truncated:!atEnd&&(count===null||count>completeLines),offset,returnedLines:selected.length,
+    nextOffset:hasMore?offset+selected.length-(partialLastLine?1:0):null,
+    hasMore,partialLastLine,mode:modeOctal(st)};
+}
+function validateReadArgs(args,config){
   const max=Number(args.maxBytes??config.outputLimitBytes??1048576);
   const requestedOffset=Number(args.offset??0),length=args.length==null?null:Number(args.length);
   if(!Number.isSafeInteger(max)||max<1)throw new Error('maxBytes must be a positive integer');
   if(!Number.isSafeInteger(requestedOffset))throw new Error('offset must be an integer');
   if(length!==null&&(!Number.isSafeInteger(length)||length<0))throw new Error('length must be a nonnegative integer');
+  return {max,requestedOffset,length};
+}
+export function readFileTool(args,config){
+  const p=allowed(args.path,config); const st=fs.statSync(p); if(!st.isFile()) throw new Error('not a file');
+  const {max,requestedOffset,length}=validateReadArgs(args,config);
   const fd=fs.openSync(p,'r');
   try{
-    const probe=Buffer.alloc(Math.min(st.size,8192));
-    const probeBytes=fs.readSync(fd,probe,0,probe.length,0);
-    if(isProbablyText(probe.subarray(0,probeBytes))){
-      // Locate the requested line in the file before limiting returned bytes.
-      // Scanning uses fixed-size storage, including for a very long skipped line.
-      const chunk=Buffer.alloc(65536);
-      function scan(target){
+    const initialCap=requestedOffset===0?Math.min(st.size,Math.max(8192,max+1)):Math.min(st.size,8192);
+    const probe=Buffer.allocUnsafe(initialCap);
+    const probeBytes=initialCap?fs.readSync(fd,probe,0,initialCap,0):0;
+    if(isProbablyText(probe.subarray(0,Math.min(probeBytes,8192)))){
+      if(requestedOffset===0){
+        const want=Math.min(st.size,max+1);
+        const view=probe.subarray(0,want);
+        return formatTextWindow(p,st,0,0,length,max,view,Math.min(probeBytes,want),0);
+      }
+      const chunk=Buffer.allocUnsafe(Math.min(st.size,262144)||1);
+      function scanSync(target,ringCap=0){
         let position=0,lines=0;
         if(target===0)return {position:0,lines:0};
+        const ring=ringCap>0?new Array(ringCap):null;
         while(position<st.size){
           const n=fs.readSync(fd,chunk,0,Math.min(chunk.length,st.size-position),position);
           if(!n)break;
-          for(let i=0;i<n;i++)if(chunk[i]===10){
+          let idx=0;
+          while(idx<n){
+            const nl=chunk.indexOf(10,idx);
+            if(nl===-1||nl>=n)break;
             lines++;
-            if(lines===target)return {position:position+i+1,lines};
+            if(ring)ring[(lines-1)%ringCap]=position+nl+1;
+            if(lines===target)return {position:position+nl+1,lines};
+            idx=nl+1;
           }
           position+=n;
         }
-        return {position,lines,notFound:target!==null};
+        return {position,lines,ring,notFound:target!==null};
       }
-      const offset=requestedOffset<0?Math.max(0,scan(null).lines+1+requestedOffset):requestedOffset;
-      const start=scan(offset);
+      let offset,start;
+      if(requestedOffset<0){
+        const k=-requestedOffset;
+        const scanned=scanSync(null,k<=65536?k:0);
+        offset=Math.max(0,scanned.lines+1+requestedOffset);
+        if(offset===0)start={position:0,lines:0};
+        else if(scanned.ring)start={position:scanned.ring[(offset-1)%k],lines:offset};
+        else start=scanSync(offset);
+      }else{
+        offset=requestedOffset;
+        start=scanSync(offset);
+      }
       if(start.notFound)return {path:p,type:'text',content:'',size:st.size,truncated:false,
         offset,returnedLines:0,nextOffset:null,hasMore:false,partialLastLine:false,mode:modeOctal(st)};
-      const b=Buffer.alloc(Math.min(Math.max(0,st.size-start.position),max+1));
-      const read=fs.readSync(fd,b,0,b.length,start.position);
-      let bytes=Math.min(read,max);
-      const atEnd=start.position+bytes>=st.size||read<b.length;
-      // Do not split a CRLF separator or emit a replacement for a UTF-8 code
-      // point whose remaining bytes lie beyond this response's byte budget.
-      if(!atEnd&&bytes&&b[bytes-1]===13&&b[bytes]===10)bytes--;
-      const decoder=new StringDecoder('utf8');
-      const text=decoder.write(b.subarray(0,bytes))+(atEnd?decoder.end():'');
-      const lines=text.split(/\r?\n/);
-      if(!atEnd&&(!text||text.endsWith('\n')))lines.pop();
-      const completeLines=atEnd?lines.length:(text.match(/\n/g)||[]).length;
-      // Negative offsets historically return the whole tail, ignoring length.
-      const count=requestedOffset<0?null:length;
-      const selected=count===null?lines:lines.slice(0,count);
-      const partialLastLine=!atEnd&&!!text&&!text.endsWith('\n')&&selected.length===lines.length;
-      const hasMore=!atEnd||selected.length<lines.length;
-      return {path:p,type:'text',content:selected.join('\n'),size:st.size,
-        truncated:!atEnd&&(count===null||count>completeLines),offset,returnedLines:selected.length,
-        nextOffset:hasMore?offset+selected.length-(partialLastLine?1:0):null,
-        hasMore,partialLastLine,mode:modeOctal(st)};
+      const b=Buffer.allocUnsafe(Math.min(Math.max(0,st.size-start.position),max+1));
+      const read=b.length?fs.readSync(fd,b,0,b.length,start.position):0;
+      return formatTextWindow(p,st,offset,requestedOffset,length,max,b,read,start.position);
     }
-    const b=Buffer.alloc(Math.min(st.size,max)),len=fs.readSync(fd,b,0,b.length,0);
+    const want=Math.min(st.size,max);
+    if(want<=probeBytes)return {path:p,type:'binary',base64:probe.subarray(0,want).toString('base64'),size:st.size,truncated:st.size>want,mode:modeOctal(st)};
+    const b=Buffer.allocUnsafe(want),len=want?fs.readSync(fd,b,0,want,0):0;
     return {path:p,type:'binary',base64:b.subarray(0,len).toString('base64'),size:st.size,truncated:st.size>len,mode:modeOctal(st)};
   } finally{fs.closeSync(fd)}
+}
+export async function readFileToolAsync(args,config){
+  const p=allowed(args.path,config);
+  const {max,requestedOffset,length}=validateReadArgs(args,config);
+  const fh=await fs.promises.open(p,'r');
+  try{
+    const st=await fh.stat();
+    if(!st.isFile())throw new Error('not a file');
+    const initialCap=requestedOffset===0?Math.min(st.size,Math.max(8192,max+1)):Math.min(st.size,8192);
+    const probe=Buffer.allocUnsafe(initialCap);
+    const probeBytes=initialCap?(await fh.read(probe,0,initialCap,0)).bytesRead:0;
+    if(isProbablyText(probe.subarray(0,Math.min(probeBytes,8192)))){
+      if(requestedOffset===0){
+        const want=Math.min(st.size,max+1);
+        const view=probe.subarray(0,want);
+        return formatTextWindow(p,st,0,0,length,max,view,Math.min(probeBytes,want),0);
+      }
+      const chunk=Buffer.allocUnsafe(Math.min(st.size,262144)||1);
+      async function scanAsync(target,ringCap=0){
+        let position=0,lines=0;
+        if(target===0)return {position:0,lines:0};
+        const ring=ringCap>0?new Array(ringCap):null;
+        while(position<st.size){
+          const {bytesRead:n}=await fh.read(chunk,0,Math.min(chunk.length,st.size-position),position);
+          if(!n)break;
+          let idx=0;
+          while(idx<n){
+            const nl=chunk.indexOf(10,idx);
+            if(nl===-1||nl>=n)break;
+            lines++;
+            if(ring)ring[(lines-1)%ringCap]=position+nl+1;
+            if(lines===target)return {position:position+nl+1,lines};
+            idx=nl+1;
+          }
+          position+=n;
+        }
+        return {position,lines,ring,notFound:target!==null};
+      }
+      let offset,start;
+      if(requestedOffset<0){
+        const k=-requestedOffset;
+        const scanned=await scanAsync(null,k<=65536?k:0);
+        offset=Math.max(0,scanned.lines+1+requestedOffset);
+        if(offset===0)start={position:0,lines:0};
+        else if(scanned.ring)start={position:scanned.ring[(offset-1)%k],lines:offset};
+        else start=await scanAsync(offset);
+      }else{
+        offset=requestedOffset;
+        start=await scanAsync(offset);
+      }
+      if(start.notFound)return {path:p,type:'text',content:'',size:st.size,truncated:false,
+        offset,returnedLines:0,nextOffset:null,hasMore:false,partialLastLine:false,mode:modeOctal(st)};
+      const b=Buffer.allocUnsafe(Math.min(Math.max(0,st.size-start.position),max+1));
+      const read=b.length?(await fh.read(b,0,b.length,start.position)).bytesRead:0;
+      return formatTextWindow(p,st,offset,requestedOffset,length,max,b,read,start.position);
+    }
+    const want=Math.min(st.size,max);
+    if(want<=probeBytes)return {path:p,type:'binary',base64:probe.subarray(0,want).toString('base64'),size:st.size,truncated:st.size>want,mode:modeOctal(st)};
+    const b=Buffer.allocUnsafe(want),len=want?(await fh.read(b,0,want,0)).bytesRead:0;
+    return {path:p,type:'binary',base64:b.subarray(0,len).toString('base64'),size:st.size,truncated:st.size>len,mode:modeOctal(st)};
+  }finally{await fh.close();}
 }
 export function readMultipleFilesTool(args,config){ return {files:(args.paths||[]).map(p=>{try{return readFileTool({path:p,maxBytes:args.maxBytes},config)}catch(e){return {path:p,error:e.message}}})}; }
 export function writeFileTool(args,config){
@@ -100,6 +190,41 @@ export function listDirectoryTool(args,config){
     if(names.length>limit){truncated=true;if(entries.length<maxEntries)entries.push({path:path.relative(root,dir)||'.',type:'truncated',hidden:names.length-limit});}
   }
   walk(root,1); return {root,entries,truncated};
+}
+export async function listDirectoryToolAsync(args,config){
+  const root=allowed(args.path,config);
+  const depth=Math.max(1,Math.min(Number(args.depth||2),8));
+  const limit=Math.max(1,Math.min(Number(args.limitPerDirectory||200),2000));
+  const entries=[],maxEntries=Math.max(1,Math.min(Number(args.maxEntries||1000),10000));
+  let truncated=false;
+  async function walk(dir,level){
+    const raw=await fs.promises.readdir(dir,{withFileTypes:true});
+    raw.sort((a,b)=>a.name.localeCompare(b.name));
+    const slice=raw.slice(0,limit);
+    // Bounded parallel lstat for entries in this directory; only stat what can fit.
+    const budget=Math.min(slice.length,Math.max(0,maxEntries-entries.length));
+    const stats=new Array(budget);
+    const CONC=16;
+    let cursor=0;
+    await Promise.all(Array.from({length:Math.min(CONC,budget)},async()=>{
+      while(cursor<budget){
+        const idx=cursor++;
+        try{stats[idx]=await fs.promises.lstat(path.join(dir,slice[idx].name));}catch{stats[idx]=null;}
+      }
+    }));
+    for(let i=0;i<slice.length;i++){
+      if(entries.length>=maxEntries){truncated=true;return;}
+      const ent=slice[i],full=path.join(dir,ent.name),rel=path.relative(root,full)||'.';
+      let st=i<budget?stats[i]:null;
+      if(i>=budget){try{st=await fs.promises.lstat(full);}catch{continue}}
+      if(!st)continue;
+      entries.push({path:rel,type:ent.isDirectory()?'directory':ent.isSymbolicLink()?'symlink':'file',size:st.size,mode:modeOctal(st),mtime:st.mtime.toISOString()});
+      if(ent.isDirectory()&&level<depth)await walk(full,level+1);
+    }
+    if(raw.length>limit){truncated=true;if(entries.length<maxEntries)entries.push({path:path.relative(root,dir)||'.',type:'truncated',hidden:raw.length-limit});}
+  }
+  await walk(root,1);
+  return {root,entries,truncated};
 }
 
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');

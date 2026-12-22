@@ -11,7 +11,7 @@ import {createAuth,sha} from '../connector/auth.mjs';
 import {createHandler} from '../connector/handler.mjs';
 import {createQueue,toolResult,canonical} from '../connector/queue.mjs';
 import {createPoll} from '../connector/poll-handler.mjs';
-import {executeJournaledJob} from '../connector/journal.mjs';
+import {executeJournaledJob,compactJournal} from '../connector/journal.mjs';
 const catalog=JSON.parse(fs.readFileSync(new URL('../connector/catalog.json',import.meta.url)));
 class Store {
   data=new Map();
@@ -256,4 +256,72 @@ test('private setup never prints credentials and refuses an existing installatio
     assert.equal((fs.statSync(channelDir+'/channel-secrets.json').mode&0o777),0o600);
     assert.equal(channel.stdout.includes(secret.SERVER_TOKEN),false);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('journal compresses large completed reads while preserving mutating, active, uncertain, and non-journal records on compaction',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'navish-journal-compact-'));
+  const t0=1_700_000_000_000;
+  try{
+    const makeRead=(tag,text)=>({
+      id:sha('read-'+tag),name:'commander_read_file',args:{device:'local',path:'/tmp/'+tag},mutating:false,
+      fingerprint:sha(canonical({name:'commander_read_file',args:{device:'local',path:'/tmp/'+tag}})),expiresAt:t0+600000,text
+    });
+    const largeRead=makeRead('large','diagnostic line\n'.repeat(1000));
+    let calls=0;
+    const first=await executeJournaledJob({job:largeRead,stateDir:dir,now:()=>t0,
+      call:async()=>{calls++;return toolResult({state:'completed',result:{content:largeRead.text}});},upload:async()=>{}});
+    assert.equal(calls,1);
+    assert.equal(fs.existsSync(path.join(dir,largeRead.id+'.json.gz')),true);
+    assert.equal(fs.existsSync(path.join(dir,largeRead.id+'.json')),false);
+    // Replay reads transparently from .json.gz without re-executing call().
+    const replayed=await executeJournaledJob({job:largeRead,stateDir:dir,now:()=>t0+1000,
+      call:async()=>{calls++;throw Error('should not re-execute');},upload:async()=>{}});
+    assert.equal(calls,1);
+    assert.deepEqual(replayed,first);
+
+    // Old completed read-only record (expired) + legacy uncompressed large read-only record.
+    const oldRead=makeRead('old','small');
+    await executeJournaledJob({job:oldRead,stateDir:dir,now:()=>t0-10*86400*1000,
+      call:async()=>toolResult({state:'completed',result:{content:'small'}}),upload:async()=>{}});
+    const legacyLargeId=sha('legacy-large-read');
+    fs.writeFileSync(path.join(dir,legacyLargeId+'.json'),JSON.stringify({
+      id:legacyLargeId,fingerprint:sha('legacy'),state:'finished',finishedAt:t0,
+      response:toolResult({state:'completed',result:{content:'z'.repeat(20000)},
+        connectorOperation:{operationId:legacyLargeId,toolName:'commander_read_file',requestSha256:sha('legacy')}})
+    }));
+
+    // Records that MUST NEVER be deleted or compressed by compaction:
+    // 1. Mutating completed record
+    const mutArgs={device:'local',callId:'keep-mut',path:'/tmp/x',content:'ok'};
+    const mutJob={id:sha('mutation:keep-mut'),name:'commander_write_file',args:mutArgs,mutating:true,
+      fingerprint:sha(canonical({name:'commander_write_file',args:mutArgs})),expiresAt:t0+600000};
+    await executeJournaledJob({job:mutJob,stateDir:dir,now:()=>t0-30*86400*1000,
+      call:async()=>toolResult({state:'completed'}),upload:async()=>{}});
+    // 2. Active running record
+    const runningId=sha('running-op');
+    fs.writeFileSync(path.join(dir,runningId+'.json'),JSON.stringify({id:runningId,fingerprint:sha('r'),state:'running',startedAt:t0-30*86400*1000}));
+    // 3. Uncertain read-only record
+    const uncertainId=sha('uncertain-op');
+    fs.writeFileSync(path.join(dir,uncertainId+'.json'),JSON.stringify({
+      id:uncertainId,fingerprint:sha('u'),mutating:false,state:'finished',finishedAt:t0-30*86400*1000,
+      response:toolResult({state:'uncertain',operationId:uncertainId,retrySafe:false},true)
+    }));
+    // 4. Corrupted JSON journal file + non-journal lock file
+    const corruptId=sha('corrupt-op');
+    fs.writeFileSync(path.join(dir,corruptId+'.json'),'{not-valid-json');
+    fs.writeFileSync(path.join(dir,'bridge.lock'),'12345');
+
+    const summary=await compactJournal({stateDir:dir,maxAgeMs:7*86400*1000,now:()=>t0});
+    assert.equal(summary.removed,1); // only oldRead removed
+    assert.equal(summary.compressed,1); // legacyLargeId compressed to .json.gz
+    assert.equal(summary.preserved,4); // mutJob, runningId, uncertainId, corruptId
+    assert.equal(fs.existsSync(path.join(dir,oldRead.id+'.json')),false);
+    assert.equal(fs.existsSync(path.join(dir,legacyLargeId+'.json.gz')),true);
+    assert.equal(fs.existsSync(path.join(dir,legacyLargeId+'.json')),false);
+    assert.equal(fs.existsSync(path.join(dir,mutJob.id+'.json')),true);
+    assert.equal(fs.existsSync(path.join(dir,runningId+'.json')),true);
+    assert.equal(fs.existsSync(path.join(dir,uncertainId+'.json')),true);
+    assert.equal(fs.existsSync(path.join(dir,corruptId+'.json')),true);
+    assert.equal(fs.existsSync(path.join(dir,'bridge.lock')),true);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

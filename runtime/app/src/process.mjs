@@ -41,6 +41,13 @@ export function prepareNodeRuntime(env=process.env){
     }catch{return null}
   };
   if(env.NAVISH_NODE)return preparedNode=probe(env.NAVISH_NODE)||{available:false,reason:`NAVISH_NODE is not a usable Node.js 22.16+ executable: ${env.NAVISH_NODE}`};
+  // Fast-path plain Node.js 22.16+ hosts without spawning a child probe process.
+  if(plainNodeExecutable(process.execPath,process.versions)){
+    const [major,minor]=String(process.versions.node||'').split('.').map(Number);
+    if(major>22||(major===22&&minor>=16)){
+      return preparedNode={available:true,executable:process.execPath,version:process.versions.node};
+    }
+  }
   const candidates=[];
   if(plainNodeExecutable(process.execPath))candidates.push(process.execPath);
   for(const dir of (env.PATH||'').split(path.delimiter).filter(Boolean))candidates.push(path.join(dir,'node'));
@@ -74,9 +81,39 @@ function sessionDir(P,id){
   if(!isSafeId(id))throw Object.assign(new Error('invalid session id'),{code:'INVALID_SESSION_ID',dispatched:false});
   return path.join(P.sessionsDir,id);
 }
-function meta(P,id){if(id==null)return null;const p=path.join(sessionDir(P,id),'meta.json');return fs.existsSync(p)?readJson(p):null}
+const pidCache=new Map();
+const sessionListCache=new Map();
+function pidMap(P){
+  const key=path.resolve(P.sessionsDir);
+  let m=pidCache.get(key);
+  if(!m){m=new Map();pidCache.set(key,m);}
+  return m;
+}
+function noteSessionPid(P,m){
+  if(m&&m.pid!=null&&m.sessionId)pidMap(P).set(Number(m.pid),m.sessionId);
+}
+function noteSessionActivity(P,id){
+  const cache=sessionListCache.get(path.resolve(P.sessionsDir));
+  if(cache){cache.activeIds.add(id);cache.dirMtimeMs=-1;}
+}
+function meta(P,id){
+  if(id==null)return null;
+  const p=path.join(sessionDir(P,id),'meta.json');
+  try{const m=readJson(p);noteSessionPid(P,m);return m;}catch(e){if(e.code==='ENOENT')return null;throw e;}
+}
 function alive(pid){try{process.kill(Number(pid),0);return true}catch{return false}}
-function byPid(P,pid){if(pid==null||!fs.existsSync(P.sessionsDir))return null;for(const id of fs.readdirSync(P.sessionsDir)){const m=meta(P,id);if(m&&Number(m.pid)===Number(pid))return m}return null}
+function byPid(P,pid){
+  if(pid==null||!fs.existsSync(P.sessionsDir))return null;
+  const num=Number(pid);
+  const cachedId=pidMap(P).get(num);
+  if(cachedId){
+    const m=meta(P,cachedId);
+    if(m&&Number(m.pid)===num)return m;
+    pidMap(P).delete(num);
+  }
+  for(const id of fs.readdirSync(P.sessionsDir)){const m=meta(P,id);if(m&&Number(m.pid)===num)return m}
+  return null;
+}
 function integer(value, fallback, min, max, label){
   const n=value==null?fallback:Number(value);
   if(!Number.isSafeInteger(n)||n<min||n>max)throw Object.assign(new Error('invalid '+label),{code:'INVALID_PROCESS_ARGUMENT',dispatched:false});
@@ -133,6 +170,7 @@ async function fileRequest(st,req,timeout=5000){
   fs.writeFileSync(tmp,JSON.stringify({...req,requestId:id})+'\n',{mode:0o600});
   fs.renameSync(tmp,final);
   const deadline=Date.now()+timeout;
+  let pollMs=5;
   while(Date.now()<deadline){
     if(fs.existsSync(ack)){
       const r=readJson(ack);
@@ -140,7 +178,8 @@ async function fileRequest(st,req,timeout=5000){
       if(r.ok===false)throw new Error(r.error||'session control failed');
       return r;
     }
-    await sleep(25);
+    await sleep(Math.min(pollMs,Math.max(1,deadline-Date.now())));
+    if(pollMs<25)pollMs=Math.min(25,pollMs*2);
   }
   throw new Error('session control timeout');
 }
@@ -181,8 +220,11 @@ export async function startProcessTool(args,P){
   if(claimed){
     if(transport==='pipe'){
       const helper=path.join(path.dirname(fileURLToPath(import.meta.url)),'pipe-session-helper.mjs');
+      const helperArgs=Array.isArray(args._directExec)&&args._directExec.length
+        ?[helper,dir,cwd,'--exec',...args._directExec]
+        :[helper,dir,cwd,shell,'-lc',command];
       await new Promise((resolve,reject)=>{
-        const child=spawn(node.executable,[helper,dir,cwd,shell,'-lc',command],{detached:true,stdio:'ignore',env:{...process.env,...env}});
+        const child=spawn(node.executable,helperArgs,{detached:true,stdio:'ignore',env:{...process.env,...env}});
         let spawned=false;
         child.once('spawn',()=>{spawned=true;child.unref();resolve();});
         child.once('error',error=>{
@@ -214,11 +256,25 @@ export async function startProcessTool(args,P){
     });
     }
   }
+  if(claimed)noteSessionActivity(P,sessionId);
   let latest=null;
-  for(let i=0;i<150;i++){latest=meta(P,sessionId);if(latest)break;await sleep(20)}
+  const metaDeadline=Date.now()+3000;
+  let metaPoll=2;
+  while(Date.now()<metaDeadline){
+    latest=meta(P,sessionId);
+    if(latest)break;
+    await sleep(Math.min(metaPoll,Math.max(1,metaDeadline-Date.now())));
+    if(metaPoll<20)metaPoll=Math.min(20,metaPoll*2);
+  }
   if(!latest)throw launchError('PROCESS_LAUNCH_OUTCOME_UNCERTAIN',sessionId,true);
   const deadline=Date.now()+wait;
-  while(Date.now()<deadline){latest=sessionState(meta(P,sessionId)||latest,P);if(latest.state!=='running')break;await sleep(Math.min(25,deadline-Date.now()))}
+  let waitPoll=5;
+  while(Date.now()<deadline){
+    latest=sessionState(meta(P,sessionId)||latest,P);
+    if(latest.state!=='running')break;
+    await sleep(Math.min(waitPoll,Math.max(1,deadline-Date.now())));
+    if(waitPoll<25)waitPoll=Math.min(25,waitPoll*2);
+  }
   latest=sessionState(meta(P,sessionId)||latest,P);
   return {...latest,...readOutputWindow(latest.outputFile),reused:!claimed};
 }
@@ -231,10 +287,12 @@ export function readProcessOutputTool(args,P){
 export async function readProcessOutputWithWait(args,P){
   const wait=integer(args.wait_ms,0,0,30000,'output wait');
   const deadline=Date.now()+wait;
+  let pollMs=10;
   for(;;){
     const result=readProcessOutputTool(args,P);
     if(!wait||result.output.length||result.state!=='running'||Date.now()>=deadline)return result;
-    await sleep(Math.min(50,deadline-Date.now()));
+    await sleep(Math.min(pollMs,Math.max(1,deadline-Date.now())));
+    if(pollMs<50)pollMs=Math.min(50,pollMs*2);
   }
 }
 
@@ -285,16 +343,88 @@ export async function terminateProcessTool(args,P){
   return {pid:st.pid,sessionId:st.sessionId,terminated:['completed','failed'].includes(latest.state),state:latest.state};
 }
 
-/** Newest sessions first; only the requested page is read from disk. */
+/** Newest sessions first; cached directory index avoids O(N) stat storms on large session stores. */
 export function listSessionsTool(args,P){
-  if(!fs.existsSync(P.sessionsDir))return {sessions:[],total:0};
+  const root=path.resolve(P.sessionsDir);
+  let dirStat;
+  try{dirStat=fs.statSync(root);}catch(e){if(e.code==='ENOENT')return {sessions:[],total:0};throw e;}
   const limit=integer(args?.limit,50,1,1000,'session list limit');
-  const entries=[];
-  for(const id of fs.readdirSync(P.sessionsDir)){try{entries.push({id,mtime:fs.statSync(path.join(P.sessionsDir,id)).mtimeMs})}catch{}}
-  entries.sort((a,b)=>b.mtime-a.mtime);
+  let cache=sessionListCache.get(root);
+  let dirty=false;
+  if(!cache){
+    const known=new Map();
+    for(const id of fs.readdirSync(root)){
+      try{known.set(id,fs.statSync(path.join(root,id)).mtimeMs);}catch{}
+    }
+    const sorted=Array.from(known,([id,mtime])=>({id,mtime})).sort((a,b)=>b.mtime-a.mtime);
+    cache={dirMtimeMs:dirStat.mtimeMs,known,sorted,activeIds:new Set()};
+    sessionListCache.set(root,cache);
+  }else if(cache.dirMtimeMs!==dirStat.mtimeMs){
+    const current=new Set(fs.readdirSync(root));
+    for(const id of cache.known.keys()){if(!current.has(id)){cache.known.delete(id);cache.activeIds.delete(id);dirty=true;}}
+    for(const id of current){
+      if(!cache.known.has(id)){
+        try{cache.known.set(id,fs.statSync(path.join(root,id)).mtimeMs);dirty=true;}catch{}
+      }
+    }
+    for(const id of cache.activeIds){
+      if(!current.has(id))continue;
+      try{
+        const mtime=fs.statSync(path.join(root,id)).mtimeMs;
+        if(cache.known.get(id)!==mtime){cache.known.set(id,mtime);dirty=true;}
+      }catch{}
+    }
+    cache.dirMtimeMs=dirStat.mtimeMs;
+    if(dirty)cache.sorted=Array.from(cache.known,([id,mtime])=>({id,mtime})).sort((a,b)=>b.mtime-a.mtime);
+  }else if(cache.activeIds.size){
+    for(const id of cache.activeIds){
+      try{
+        const mtime=fs.statSync(path.join(root,id)).mtimeMs;
+        if(cache.known.get(id)!==mtime){cache.known.set(id,mtime);dirty=true;}
+      }catch{}
+    }
+    if(dirty)cache.sorted=Array.from(cache.known,([id,mtime])=>({id,mtime})).sort((a,b)=>b.mtime-a.mtime);
+  }
   const sessions=[];
-  for(const entry of entries){if(sessions.length>=limit)break;const s=sessionState(meta(P,entry.id),P);if(s)sessions.push(s)}
-  return {sessions,total:entries.length};
+  for(const entry of cache.sorted){
+    if(sessions.length>=limit)break;
+    const s=sessionState(meta(P,entry.id),P);
+    if(!s)continue;
+    if(s.state==='running'||s.state==='launching')cache.activeIds.add(entry.id);
+    else cache.activeIds.delete(entry.id);
+    sessions.push(s);
+  }
+  return {sessions,total:cache.sorted.length};
+}
+/** Safely archive or prune old terminal sessions. Never touches active, launching, uncertain, or metadata-less dirs. */
+export function compactCompletedSessions(P,{maxAgeMs=7*86400*1000,keepNewest=200,archive=true,dryRun=false}={}){
+  const root=path.resolve(P.sessionsDir);
+  if(!fs.existsSync(root))return {scanned:0,eligible:0,compacted:0,skippedActiveOrUncertain:0,dryRun};
+  const now=Date.now(),cutoff=now-Math.max(0,Number(maxAgeMs)||0);
+  const entries=[];
+  for(const id of fs.readdirSync(root)){
+    try{entries.push({id,dir:path.join(root,id),mtime:fs.statSync(path.join(root,id)).mtimeMs});}catch{}
+  }
+  entries.sort((a,b)=>b.mtime-a.mtime);
+  let eligible=0,compacted=0,skippedActiveOrUncertain=0;
+  const archiveDir=archive?path.join(P.stateRoot,'sessions-archive'):null;
+  if(archiveDir&&!dryRun)ensureDir(archiveDir);
+  for(let i=Math.max(0,Number(keepNewest)||0);i<entries.length;i++){
+    const e=entries[i];
+    if(e.mtime>cutoff)continue;
+    const m=meta(P,e.id);
+    if(!m||!['completed','failed'].includes(m.state)||(m.pid&&alive(m.pid))||(m.helperPid&&alive(m.helperPid))){
+      skippedActiveOrUncertain++;continue;
+    }
+    eligible++;
+    if(!dryRun){
+      if(archiveDir)fs.renameSync(e.dir,path.join(archiveDir,e.id));
+      else fs.rmSync(e.dir,{recursive:true,force:true});
+      compacted++;
+    }
+  }
+  if(!dryRun&&compacted>0)sessionListCache.delete(root);
+  return {scanned:entries.length,eligible,compacted,skippedActiveOrUncertain,dryRun};
 }
 export function listProcessesTool(){const r=run('ps',['-axo','pid=,ppid=,%cpu=,%mem=,comm='],{maxBuffer:4*1024*1024});return {exitCode:r.code,output:r.stdout,error:r.stderr||r.error}}
 export function killProcessTool(args){const pid=Number(args.pid);if(!Number.isInteger(pid)||pid<=0)throw new Error('invalid pid');process.kill(pid,Number(args.signal||15));return {pid,signal:Number(args.signal||15)}}

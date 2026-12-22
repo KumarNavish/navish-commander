@@ -1,10 +1,14 @@
 // The Mac only opens outbound TLS connections. The disk journal owns execution.
 import {setTimeout as delay} from 'node:timers/promises';
 import {encodeChannelMessage,MAX_CHANNEL_MESSAGE_BYTES} from './channel-codec.mjs';
-import {boundResultEnvelope} from './result-envelope.mjs';
+import {boundResultEnvelopeWithJson} from './result-envelope.mjs';
 
-export async function runChannelAgent({origin,token,executeJob,stopped,signal,WebSocketImpl=WebSocket,log=console.error}) {
+export const DEFAULT_CHANNEL_MAX_INFLIGHT=16;
+export const MAX_CHANNEL_INFLIGHT_LIMIT=24;
+
+export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,WebSocketImpl=WebSocket,log=console.error}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');
+  const concurrency=Number.isInteger(maxInflight)?Math.min(Math.max(1,maxInflight),MAX_CHANNEL_INFLIGHT_LIMIT):DEFAULT_CHANNEL_MAX_INFLIGHT;
   let backoff=1000;
   while(!stopped()){
     // A connection owns its deliveries, ACKs and execution slots. Drain its
@@ -34,7 +38,8 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,We
         };
         const onStop=()=>{if(stopped()&&!inflight.size)disconnect();};
         const upload=async({id,fingerprint,response})=>{
-          const message=await encodeChannelMessage(boundResultEnvelope({type:'result',id,fingerprint,response},MAX_CHANNEL_MESSAGE_BYTES));
+          const {message:envelope,serialized}=boundResultEnvelopeWithJson({type:'result',id,fingerprint,response},MAX_CHANNEL_MESSAGE_BYTES);
+          const message=await encodeChannelMessage(envelope,serialized);
           if(settled||ws.readyState!==1)throw Error('CHANNEL_DISCONNECTED');
           if(acks.has(id))throw Error('CHANNEL_ACK_ALREADY_PENDING');
           return new Promise((resolve,reject)=>{
@@ -55,7 +60,7 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,We
         const onOpen=()=>{
           if(settled)return;
           opened=true;lastSeen=Date.now();
-          try{ws.send(JSON.stringify({type:'ready'}));}catch{disconnect();}
+          try{ws.send(JSON.stringify({type:'ready',maxInflight:concurrency}));}catch{disconnect();}
         };
         const onMessage=event=>{
           if(settled)return;
@@ -63,7 +68,7 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,We
           let message;
           try{message=JSON.parse(event.data);}catch{disconnect();return;}
           if(message?.type==='ready'){
-            if(!ready){ready=true;log(JSON.stringify({event:'channel-ready'}));}
+            if(!ready){ready=true;log(JSON.stringify({event:'channel-ready',maxInflight:concurrency}));}
             backoff=1000;
             return;
           }
@@ -72,21 +77,26 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,We
           const job=message.job;
           if(!job||typeof job.id!=='string'){disconnect();return;}
           if(inflight.has(job.id))return;
-          if(inflight.size>=4){disconnect();return;}
+          if(inflight.size>=concurrency){disconnect();return;}
           const running=Promise.resolve().then(()=>executeJob(job,upload))
             .catch(error=>{log(JSON.stringify({event:'job-not-acknowledged',id:job.id,code:error.message}));disconnect();})
             .finally(()=>{inflight.delete(job.id);onStop();});
           inflight.set(job.id,running);
         };
+        // When an AbortSignal is provided, shutdown wakes immediately via the
+        // abort listener, so the watchdog only needs to tick every 5s (5x fewer
+        // idle Mac CPU wakeups). Without a signal, poll stopped() more promptly.
+        const watchdogMs=signal?5000:250;
         const timer=setInterval(()=>{
           if(ws.readyState>=2){settle();return;}
           if(stopped()){onStop();return;}
-          if(Date.now()-lastSeen>150000){disconnect();return;}
-          if(ws.readyState===1&&Date.now()-lastPing>=30000){
-            lastPing=Date.now();
+          const now=Date.now();
+          if(now-lastSeen>150000){disconnect();return;}
+          if(ws.readyState===1&&now-lastPing>=30000){
+            lastPing=now;
             try{ws.send(JSON.stringify({type:'ping'}));}catch{disconnect();}
           }
-        },1000);
+        },watchdogMs);
         ws.addEventListener('open',onOpen,{once:true});
         ws.addEventListener('message',onMessage);
         // Consume one late error even after settling. Some WebSocket versions
@@ -101,7 +111,9 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,We
     }
     await Promise.allSettled(inflight.values());
     if(!stopped()){
-      try{await delay(backoff,undefined,{signal});}
+      // Bounded symmetric jitter (+/-15%) avoids synchronized reconnect storms.
+      const waitMs=Math.round(backoff*(0.85+Math.random()*0.3));
+      try{await delay(waitMs,undefined,{signal});}
       catch(error){if(error.name!=='AbortError')throw error;}
       backoff=Math.min(backoff*2,60000);
     }

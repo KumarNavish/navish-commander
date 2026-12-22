@@ -149,8 +149,52 @@ test('a disconnected generation drains before accepting more jobs and never send
     assert.equal(sockets.length,1);
     release();
     await secondFinished;
+    assert.equal(uploads.length,1);
     assert.deepEqual(uploads,['new']);
   }finally{clearTimeout(deadline);release();shutdown.abort();await agent;}
+});
+
+test('channel agent advertises configurable maxInflight (>4) and executes concurrent jobs without disconnecting',async()=>{
+  const shutdown=new AbortController(),uploads=[],readyMessages=[];
+  let active=0,maxObserved=0,doneCount=0,allDone;
+  const completed=new Promise(resolve=>{allDone=resolve;});
+  class ConcurrentSocket extends EventTarget {
+    readyState=0;
+    constructor(){
+      super();
+      queueMicrotask(()=>{this.readyState=1;this.dispatchEvent(new Event('open'));});
+    }
+    send(raw){
+      const msg=JSON.parse(raw);
+      if(msg.type==='ready'){
+        readyMessages.push(msg);
+        this.message({type:'ready',maxInflight:msg.maxInflight});
+        for(let i=0;i<12;i++)this.message({type:'job',job:{id:'job-'+i}});
+      }
+      if(msg.type==='result'){
+        uploads.push(msg.id);
+        this.message({type:'ack',id:msg.id});
+      }
+    }
+    message(value){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(value)}));}
+    close(){this.readyState=3;this.dispatchEvent(new Event('close'));}
+  }
+  const agent=runChannelAgent({origin:'https://channel.example',token:'t'.repeat(64),maxInflight:16,WebSocketImpl:ConcurrentSocket,
+    stopped:()=>shutdown.signal.aborted,signal:shutdown.signal,log:()=>{},
+    executeJob:async(job,upload)=>{
+      active++;if(active>maxObserved)maxObserved=active;
+      await delay(40);
+      await upload({id:job.id,fingerprint:'fp',response:toolResult({state:'completed'})});
+      active--;
+      if(++doneCount===12)allDone();
+    }});
+  try{
+    await completed;
+    assert.equal(readyMessages.length,1);
+    assert.equal(readyMessages[0].maxInflight,16);
+    assert.equal(maxObserved,12);
+    assert.equal(uploads.length,12);
+  }finally{shutdown.abort();await agent;}
 });
 
 test('real SQLite Durable Object and outbound agent reconcile duplicates, reconnect, failed workers and restart', {timeout:120000}, async(t)=>{

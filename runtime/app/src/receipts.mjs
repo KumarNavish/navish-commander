@@ -94,13 +94,19 @@ function activeRaw(P){
   return out;
 }
 const scanned=new Set();
+const RUNNING_MARKER=Buffer.from('"running"');
 export function recoverRunningReceipts(P=getPaths(),{force=false}={}){
   ensureBase(P);return withStateTransaction(P,()=>{
     const before=[];
     if(force||!scanned.has(P.stateRoot)){
       ensureDir(activeDir(P));
-      for(const f of fs.readdirSync(P.receiptsDir).filter(x=>x.endsWith('.json'))){
-        const r=readJson(path.join(P.receiptsDir,f));
+      for(const f of fs.readdirSync(P.receiptsDir)){
+        if(!f.endsWith('.json'))continue;
+        const full=path.join(P.receiptsDir,f);
+        // Fast prefilter avoids JSON.parse on completed/failed/uncertain receipts.
+        const raw=fs.readFileSync(full);
+        if(!raw.includes(RUNNING_MARKER))continue;
+        const r=JSON.parse(raw.toString('utf8'));
         if(r.state!=='running')continue;
         if(!fs.existsSync(activePath(P,r.callId)))writeJson(activePath(P,r.callId),r,0o600);
         if(!ownerIsLive(r.owner))before.push(r.callId);

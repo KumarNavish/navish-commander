@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { paths as getPaths, ensureBase, loadConfig, loadDevices, saveConfig } from './config.mjs';
 import { beginCall, finishCall, defaultResources, isMutating, reconcileQuarantine, loadReceipt } from './receipts.mjs';
-import { createDirectoryTool,moveFileTool,listDirectoryTool,findTextTool } from './files.mjs';
+import { createDirectoryTool,moveFileTool,listDirectoryToolAsync as listDirectoryTool,findTextTool } from './files.mjs';
 import {readDocument as readFileTool,readDocuments as readMultipleFilesTool,writeDocument as writeFileTool,documentInfo as getFileInfoTool,editDocument as editBlockTool,writePdf} from './document-files.mjs';
 import {startSearchTool,getSearchResultsTool,stopSearchTool,listSearchesTool} from './search.mjs';
 import { startProcessTool,readProcessOutputWithWait,interactProcessTool,terminateProcessTool,listSessionsTool,listProcessesTool,killProcessTool,prepareNodeRuntime,prepareProcessRuntime,effectiveBlockedCommands } from './process.mjs';
@@ -28,7 +28,29 @@ function processPolicy(config){
 }
 
 function audit(P,event){fs.appendFileSync(P.auditLog,JSON.stringify({at:nowIso(),...event})+'\n',{mode:0o600});}
-function recentCalls(P,max=50){try{return fs.readFileSync(P.auditLog,'utf8').trim().split(/\n/).filter(Boolean).slice(-max).map(x=>JSON.parse(x))}catch{return []}}
+function recentCalls(P,max=50){
+  try{
+    const fd=fs.openSync(P.auditLog,'r');
+    try{
+      const size=fs.fstatSync(fd).size;
+      if(!size)return [];
+      // Read from the tail instead of slurping multi-MB audit logs.
+      const limit=Math.max(1,Number(max)||50);
+      let chunkBytes=Math.min(size,Math.max(65536,limit*512));
+      for(;;){
+        const start=Math.max(0,size-chunkBytes);
+        const buf=Buffer.alloc(size-start);
+        let read=0;
+        while(read<buf.length){const n=fs.readSync(fd,buf,read,buf.length-read,start+read);if(!n)break;read+=n;}
+        let text=buf.subarray(0,read).toString('utf8');
+        if(start>0){const nl=text.indexOf('\n');text=nl>=0?text.slice(nl+1):'';}
+        const lines=text.trim().split('\n').filter(Boolean);
+        if(lines.length>=limit||start===0)return lines.slice(-limit).map(x=>JSON.parse(x));
+        chunkBytes=Math.min(size,chunkBytes*4);
+      }
+    }finally{fs.closeSync(fd);}
+  }catch{return []}
+}
 function usage(P){const events=recentCalls(P,100000);const byTool={};for(const e of events){if(e.tool)byTool[e.tool]=(byTool[e.tool]||0)+1}return {calls:events.filter(e=>e.event==='call-finished').length,byTool};}
 
 async function executeLocal(tool,args,ctx){const {P,config}=ctx; switch(tool){

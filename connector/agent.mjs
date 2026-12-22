@@ -4,12 +4,14 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {executeJournaledJob} from './journal.mjs';
-import {runChannelAgent} from './channel-agent.mjs';
+import {executeJournaledJob,compactJournal} from './journal.mjs';
+import {runChannelAgent,DEFAULT_CHANNEL_MAX_INFLIGHT,MAX_CHANNEL_INFLIGHT_LIMIT} from './channel-agent.mjs';
 import {boundResultEnvelope} from './result-envelope.mjs';
 import {acquireBridgeLock} from '../runtime/app/src/control-lock.mjs';
 import {closeStateTransactions} from '../runtime/app/src/state-lock.mjs';
 import catalog from './catalog.json' with {type:'json'};
+
+const TOOLS=new Map(catalog.tools.map(t=>[t.name,t]));
 
 // Dying silently is the one failure the operator cannot diagnose. Record it,
 // then exit so launchd restarts a clean process rather than continuing on
@@ -67,25 +69,73 @@ async function request(endpoint,data,signal){
   if(!r.ok)throw Error('RELAY_HTTP_'+r.status);
   return r.json();
 }
+const parsedMaxInflight=Number(config.maxInflight??process.env.NAVISH_CONNECTOR_MAX_INFLIGHT??DEFAULT_CHANNEL_MAX_INFLIGHT);
+const maxInflight=Number.isInteger(parsedMaxInflight)?Math.min(Math.max(1,parsedMaxInflight),MAX_CHANNEL_INFLIGHT_LIMIT):DEFAULT_CHANNEL_MAX_INFLIGHT;
+const reservedReadSlots=maxInflight>=8?Math.min(4,Math.floor(maxInflight/4)):0;
+const maxMutatingCalls=maxInflight-reservedReadSlots;
+
+// Bounded read-priority JSON-RPC scheduler over the pipelined stdio transport:
+// fast read-only calls bypass queued mutations and never block behind slow
+// mutating calls, while keeping total in-flight local calls bounded.
+let activeCalls=0,activeMutations=0;
+const readWaiters=[],mutationWaiters=[];
+function pumpCallWaiters(){
+  while(activeCalls<maxInflight&&readWaiters.length){
+    activeCalls++;
+    readWaiters.shift()();
+  }
+  while(activeCalls<maxInflight&&activeMutations<maxMutatingCalls&&mutationWaiters.length){
+    activeCalls++;
+    activeMutations++;
+    mutationWaiters.shift()();
+  }
+}
+async function scheduleLocalCall(mutating,fn){
+  if(!mutating){
+    if(activeCalls>=maxInflight)await new Promise(resolve=>readWaiters.push(resolve));
+    else activeCalls++;
+  }else{
+    if(activeCalls>=maxInflight||activeMutations>=maxMutatingCalls)await new Promise(resolve=>mutationWaiters.push(resolve));
+    else{activeCalls++;activeMutations++;}
+  }
+  try{return await fn();}
+  finally{
+    activeCalls--;
+    if(mutating)activeMutations--;
+    pumpCallWaiters();
+  }
+}
+
 const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope(result,262144)))=>{
-  const tool=catalog.tools.find(t=>t.name===job.name);
+  const tool=TOOLS.get(job.name);
   if(!tool)throw Error('UNKNOWN_JOB_TOOL');
+  const mutating=tool.annotations?.readOnlyHint!==true;
   // Recovery semantics come from the installed catalog, never a relay flag.
-  return executeJournaledJob({job:{...job,mutating:tool.annotations?.readOnlyHint!==true},stateDir:config.stateDir,
-    call:async(name,args)=>(await localServer()).callTool({name,arguments:args},undefined,{timeout:120000}),upload});
+  return executeJournaledJob({job:{...job,mutating},stateDir:config.stateDir,
+    call:(name,args)=>scheduleLocalCall(mutating,async()=>(await localServer()).callTool({name,arguments:args},undefined,{timeout:120000})),upload});
 };
+// Periodic background compaction of expired/oversized completed read-only
+// journal entries (never touches active, queued, mutating, or uncertain records).
+const compactionTimer=setInterval(()=>{
+  if(stopped())return;
+  compactJournal({stateDir:config.stateDir}).then(summary=>{
+    if(summary.removed||summary.compressed)console.error(JSON.stringify({event:'journal-compacted',...summary}));
+  }).catch(()=>{});
+},60*60*1000);
+compactionTimer.unref?.();
+
 let heartbeat=0,backoff=1000;
 try{
   await localServer();
-  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped,signal:shutdown.signal});
+  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped,signal:shutdown.signal,maxInflight});
   else while(!stopped()){
     try{
       if(Date.now()-heartbeat>60000){await request('/agent/heartbeat',{},shutdown.signal);heartbeat=Date.now();}
-      if(inflight.size>=4){await Promise.race(inflight.values());continue;}
+      if(inflight.size>=maxInflight){await Promise.race(inflight.values());continue;}
       const {jobs}=await request('/agent/poll',undefined,shutdown.signal);
       for(const job of jobs??[]){
         if(stopped())break;
-        if(inflight.has(job.id)||inflight.size>=4)continue;
+        if(inflight.has(job.id)||inflight.size>=maxInflight)continue;
         const p=executeJob(job).catch(e=>console.error(JSON.stringify({event:'job-not-acknowledged',id:job.id,code:e.message}))).finally(()=>inflight.delete(job.id));
         inflight.set(job.id,p);
       }
@@ -96,4 +146,4 @@ try{
   }
   await Promise.allSettled(inflight.values());
 }catch(error){if(!stopped()||error.message!=='AGENT_STOPPED')throw error;}
-finally{try{await client?.close();}catch{}release();closeStateTransactions();}
+finally{clearInterval(compactionTimer);try{await client?.close();}catch{}release();closeStateTransactions();}
