@@ -9,7 +9,7 @@ import fs from 'node:fs';import path from 'node:path';import os from 'node:os';i
 import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 
-const label='io.navish.commander.personal-connector',home=os.homedir();
+const label=process.env.NAVISH_CONNECTOR_LABEL||'io.navish.commander.personal-connector',home=os.homedir();
 const base=path.join(home,'.local/share/navish-chatgpt-connector'),agents=path.join(home,'Library/LaunchAgents'),plistPath=path.join(agents,label+'.plist');
 const wait=Number(process.env.NAVISH_CONNECT_WAIT_MS)||90000;
 const xml=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');

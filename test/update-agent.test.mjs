@@ -28,7 +28,7 @@ process.exit(1);
 `;
 async function scenario(t,{newWorks}){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'navish-update-'));t.after(()=>{for(const f of fs.readdirSync(home+'/launchd'))try{process.kill(-Number(fs.readFileSync(home+'/launchd/'+f)),'SIGKILL');}catch{}fs.rmSync(home,{recursive:true,force:true});});
-  const base=home+'/.local/share/navish-chatgpt-connector',conf=home+'/.config/agent.json',state=home+'/state',label='io.navish.commander.personal-connector';
+  const base=home+'/.local/share/navish-chatgpt-connector',conf=home+'/.config/agent.json',state=home+'/state',label='io.navish.commander.test-'+process.pid; // never the name of a real service
   for(const d of [home+'/launchd',home+'/bin',home+'/.config',state,base+'/releases/old/connector',home+'/Library/LaunchAgents'])fs.mkdirSync(d,{recursive:true});
   fs.writeFileSync(home+'/bin/launchctl',fakeLaunchctl,{mode:0o755});
   fs.writeFileSync(home+'/bin/plutil',`#!/bin/sh\nprintf '%s\\n' "$PATH:/not/there"\n`,{mode:0o755});
@@ -44,7 +44,7 @@ async function scenario(t,{newWorks}){
   fs.writeFileSync(plist,`<plist><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array><string>${process.execPath}</string><string>${base}/releases/old/connector/agent.mjs</string><string>${conf}</string></array><key>StandardErrorPath</key><string>${state}/stderr.log</string></dict></plist>`);
   fs.writeFileSync(base+'/installation.json',JSON.stringify({release:base+'/releases/old'}));
   fs.writeFileSync(home+'/mac.mjs',`Object.defineProperty(process,'platform',{value:'darwin'});`);
-  const env={...process.env,HOME:home,FAKE_LAUNCHD:home+'/launchd',PATH:home+'/bin:'+process.env.PATH,NAVISH_CONNECT_WAIT_MS:'3000'};
+  const env={...process.env,HOME:home,FAKE_LAUNCHD:home+'/launchd',PATH:home+'/bin:'+process.env.PATH,NAVISH_CONNECT_WAIT_MS:'3000',NAVISH_CONNECTOR_LABEL:label};
   assert.equal(spawnSync('launchctl',['bootstrap','gui/0',plist],{env}).status,0);
   const before=fs.readFileSync(plist,'utf8');
   const r=spawnSync(process.execPath,['--import',pathToFileURL(home+'/mac.mjs').href,src+'/connector/update-agent.mjs',conf],{env,encoding:'utf8'});
