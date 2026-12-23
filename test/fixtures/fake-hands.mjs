@@ -14,7 +14,7 @@ export function fakeHands(socket,{slow=0}={}){
     add(10,1,'AXCheckBox',{n:'Send me news',v:state.news?'1':'0',f:[100,140,200,20]});
     add(11,1,'AXButton',{n:'Save',f:[100,170,80,20]});add(12,1,'AXButton',{n:'Delete account',f:[200,170,80,20]});add(13,1,'AXButton',{n:'Load report',f:[300,170,80,20]});
     add(14,1,'AXStaticText',{v:state.status,f:[20,200,300,20]});
-    const t=add(20,1,'AXTable',{f:[400,20,300,200]});[1,2,3].forEach(k=>{const r=add(20+k*4,t,'AXRow',{f:[400,20*k,300,20],se:state.row===20+k*4});add(r+1,r,'AXStaticText',{v:'Person '+k,f:[400,20*k,80,20]});add(r+2,r,'AXStaticText',{v:'Basel',f:[500,20*k,80,20]});add(r+3,r,'AXButton',{n:'Edit',f:[600,20*k,40,20]});});
+    const t=add(20,1,'AXTable',{rows:3,f:[400,20,300,200]});[1,2,3].forEach(k=>{const r=add(20+k*4,t,'AXRow',{f:[400,20*k,300,20],se:state.row===20+k*4});add(r+1,r,'AXStaticText',{v:'Person '+k,f:[400,20*k,80,20]});add(r+2,r,'AXStaticText',{v:'Basel',f:[500,20*k,80,20]});add(r+3,r,'AXButton',{n:'Edit',f:[600,20*k,40,20]});});
     if(state.sheet){const s=add(40,1,'AXSheet',{f:[200,100,300,100]});add(41,s,'AXStaticText',{v:'Save this profile?',f:[210,110,200,20]});add(42,s,'AXButton',{n:'Keep',f:[210,140,60,20]});add(43,s,'AXButton',{n:'Cancel',f:[280,140,60,20]});}
     for(const e of state.extra)add(...e);return N;
   };
@@ -29,15 +29,15 @@ export function fakeHands(socket,{slow=0}={}){
     if(state.stopped&&['press','set','insert'].includes(q.op))return {ok:false,code:'STOPPED_BY_OWNER',error:'the owner pressed Stop'};
     switch(q.op){
       case 'apps':return {idle:state.idle,apps:[...(state.twice?[{pid:9,name:'Practice',bundle:'io.practice',front:false,hidden:false,access:'full'}]:[]),{pid:7,name:'Practice',bundle:'io.practice',front:false,hidden:false,access:'full'},{pid:8,name:'Terminal',bundle:'com.apple.Terminal',front:true,hidden:false,access:'look'}]};
-      case 'begin':if(q.pid===8)return {ok:false,code:'APP_LOOK_ONLY',error:'Terminal can be read but not operated by agents'};if(state.lock&&state.lock!==me)return {ok:false,code:'APP_BUSY',error:'another agent is using this app'};state.lock=me;return {};
+      case 'begin':if(q.pid===8)return {ok:false,code:'APP_LOOK_ONLY',error:'Terminal can be read but not operated by agents'};if(q.pid&&state.lock&&state.lock!==me)return {ok:false,code:'APP_BUSY',error:'another agent is using this app'};if(q.pid)state.lock=me;return {ask:state.ask};
       case 'end':if(state.lock===me)state.lock=null;return {};
       case 'tree':return {pid:q.pid,windows:[{title:'Practice',minimized:false}],nodes:nodes().concat(q.visible===false?[{i:90,p:20,r:'AXRow',f:[400,900,300,20]},{i:91,p:90,r:'AXStaticText',v:'Person 90',f:[400,900,80,20]}]:[]),truncated:false,ms:1,seq:state.seq};
       case 'wait':{const end=Date.now()+q.timeoutMs;while(state.seq<=q.since&&Date.now()<end)await new Promise(r=>{const t=setTimeout(done,Math.max(1,end-Date.now()));function done(){clearTimeout(t);waits.delete(done);r();}waits.add(done);});return {seq:state.seq,changed:state.seq>q.since};}
       case 'press':return q.action==='AXScrollToVisible'?{ok:false,code:'NOT_SUPPORTED',error:'scroll'}:press(q.ref);
-      case 'set':if(q.ref===7)return {ok:false,code:'PASSWORD_FIELD',error:'password'};if(q.attr==='AXSelected'){state.row=q.ref;bump();return {sure:true};}if(state.failSet&&q.ref===3)return {ok:false,code:'NOT_SUPPORTED',error:'value'};if(q.ref===3)state.name=q.value;else state.mail=q.value;bump();return {sure:true,now:q.value};
+      case 'set':if(q.ref===7){if(state.hideSecrets)return {ok:false,code:'PASSWORD_FIELD',error:'password'};state.secret=q.value;bump();return {sure:true,now:'•'.repeat(q.value.length)};}if(q.attr==='AXSelected'){state.row=q.ref;bump();return {sure:true};}if(state.failSet&&q.ref===3)return {ok:false,code:'NOT_SUPPORTED',error:'value'};if(q.ref===3)state.name=q.value;else state.mail=q.value;bump();return {sure:true,now:q.value};
       case 'insert':if(q.ref===3)state.name=q.all?q.text:state.name+q.text;else state.mail=q.all?q.text:state.mail+q.text;bump();return {sure:true,now:q.ref===3?state.name:state.mail};
       case 'focus':return {now:true};case 'link':return q.ref===40?(q.attr==='AXDefaultButton'?{ref:42,name:'Keep'}:{ref:43,name:'Cancel'}):{};
-      case 'openMenu':return {};case 'closeMenu':state.menu=false;return {};case 'focused':return {};case 'read':return q.ref===3?{text:state.name,length:state.name.length}:q.ref===5?{text:state.mail,length:state.mail.length}:{text:'full text',length:9};case 'idle':return {idle:state.idle,front:state.front};
+      case 'openMenu':return {};case 'closeMenu':state.menu=false;return {};case 'focused':return state.focused??{};case 'actions':return {actions:['AXPress']};case 'told':return {};case 'approve':state.asked=q;return {answer:state.answer??'away'};case 'rows':return {head:['Person','City'],rows:Array.from({length:state.rows??3},(_,k)=>['Person '+(k+1),'Basel']),cut:false};case 'read':return q.ref===3?{text:state.name,length:state.name.length}:q.ref===5?{text:state.mail,length:state.mail.length}:{text:'full text',length:9};case 'idle':return {idle:state.idle,front:state.front};
       case 'activate':state.front=q.pid;return {front:true};
       case 'mouse':state.drawn++;state.last=q;bump();return {};case 'key':case 'text':state.last=q;return {};
       case 'menu':state.status='Exported as PDF';bump();return {sure:true};

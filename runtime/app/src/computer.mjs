@@ -7,6 +7,9 @@
  */
 import crypto from 'node:crypto';import fs from 'node:fs';import net from 'node:net';import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';import {setTimeout as sleep} from 'node:timers/promises';
+import {isChat,plain,risky,riskyKey} from './computer-risk.mjs';
+import {allowed} from './files.mjs';import {follow,launch,records,runsDir} from './computer-runs.mjs';
+export {plain,risky};
 
 const fail=(code,message,extra={})=>Object.assign(new Error(message),{code,dispatched:false,...extra});
 const SOURCE=fileURLToPath(new URL('../native/hands.swift',import.meta.url)),HOST=fileURLToPath(new URL('./computer-host.mjs',import.meta.url));
@@ -60,12 +63,11 @@ class Hands{
 // ---------------------------------------------------------------- from an accessibility tree to a few lines
 const KIND={AXButton:'button',AXCheckBox:'checkbox',AXRadioButton:'radio',AXTextField:'field',AXTextArea:'field',AXComboBox:'field',AXPopUpButton:'choice',AXMenuButton:'menu button',AXLink:'link',
   AXStaticText:'text',AXHeading:'heading',AXImage:'image',AXSlider:'slider',AXIncrementor:'stepper',AXMenuItem:'menu item',AXDisclosureTriangle:'toggle',AXRow:'row',AXOutlineRow:'row',AXSheet:'dialog',AXDialog:'dialog',
-  AXWebArea:'page',AXTabGroup:'tabs',AXToolbar:'toolbar',AXPopover:'popover',AXDateField:'field',AXColorWell:'color',AXProgressIndicator:'progress'};
+  AXWebArea:'page',AXTable:'table',AXOutline:'table',AXTabGroup:'tabs',AXToolbar:'toolbar',AXPopover:'popover',AXDateField:'field',AXColorWell:'color',AXProgressIndicator:'progress'};
 const SUBKIND={AXTabButton:'tab',AXSwitch:'checkbox',AXToggle:'checkbox',AXDialog:'dialog',AXSystemDialog:'dialog',AXSearchField:'field',AXApplicationAlertDialog:'dialog',AXApplicationDialog:'dialog',AXApplicationAlert:'dialog'};
 const IGNORE=new Set(['AXCloseButton','AXFullScreenButton','AXMinimizeButton','AXZoomButton','AXIncrementArrow','AXDecrementArrow','AXIncrementPage','AXDecrementPage']);
 const ACTIVE=new Set(['button','checkbox','radio','field','choice','menu button','link','slider','stepper','menu item','toggle','tab','color']);
-const BOX=new Set(['dialog','page','tabs','toolbar','popover']);
-export const plain=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/[“”„«»"]/g,'').replace(/[‘’]/g,"'").replace(/\s+/g,' ').replace(/(…|\.\.\.|:|\*)+$/,'').trim();
+const BOX=new Set(['dialog','page','tabs','toolbar','popover','table']);
 const one=s=>String(s??'').replace(/[\uE000-\uF8FF\u200B-\u200F\u2060\uFEFF\uFFFC]/g,'').replace(/\s+/g,' ').trim();   // without icon fonts and invisible marks
 
 /** The useful part of a tree, in reading order. Each item keeps the number that the helper gave to its element. */
@@ -81,13 +83,13 @@ export function digest(tree){
     const add=(name,extra={})=>{const it={ref:n.i,kind,name,depth,scope,f:n.f,off:n.off,focused:n.fo,selected:n.se,...extra};items.push(it);return it;};
     if(kind==='text'||kind==='heading'){const t=(kind==='heading'?'':one(n.v))||own||n.kids.flatMap(texts).join(' ')||one(n.v);if(t)add(t);for(const k of n.kids)if(KIND[k.r]==='link')visit(k,depth,scope);return;}
     if(kind==='row'){const cells=[...new Set(texts(n))].filter(Boolean);const it=add(cells.join(' | ')||own);for(const k of n.kids)below(k,depth+1,[...scope,it]);return;}
-    if(kind==='field'){add(one(n.l)||own||one(n.ph)||one(n.h)||(n.r==='AXTextArea'?'text':''),{value:n.v??'',ph:n.ph,secret:n.s==='AXSecureTextField',long:n.len});return;}
+    if(kind==='field'){add(one(n.l)||own||one(n.ph)||one(n.h)||(n.r==='AXTextArea'?'text':''),{value:n.v??'',ph:n.ph,secret:n.s==='AXSecureTextField',long:n.len,tail:n.end});return;}
     if(kind==='choice'||kind==='menu button'){add(own||one(n.h),{value:one(n.v)||texts(n)[0]||''});if(n.kids.length>1||n.kids[0]?.kids.length>1)for(const k of n.kids)visit(k,depth+1,scope);return;}
     if(kind==='checkbox'||kind==='radio'){add(own||texts(n).join(' ')||one(n.h),{on:n.v==='1'||n.v==='true',mixed:n.v==='2'});return;}
     if(ACTIVE.has(kind)){const it=add(own||one(typeof n.v==='string'&&!/^[\d.]+$/.test(n.v)?n.v:'')||texts(n).join(' ')||one(n.h),kind==='slider'||kind==='stepper'?{value:n.v}:{open:n.ex});
       for(const k of n.kids)if(ACTIVE.has(SUBKIND[k.s]??KIND[k.r])||k.r==='AXMenu')visit(k,depth+1,scope);if(!it.name&&!it.off)it.name=n.kids.map(k=>one(k.d||k.n)).find(Boolean)??'';return;}
     if(kind==='image'){if(own)add(own);}
-    else if(BOX.has(kind)){const it=add(own||(kind==='dialog'?texts(n)[0]??'':''),kind==='page'?{url:n.u}:{});for(const k of n.kids)visit(k,depth+1,[...scope,it]);return;}
+    else if(BOX.has(kind)){const it=add(own||(kind==='dialog'?texts(n)[0]??'':''),kind==='page'?{url:n.u}:kind==='table'?{rows:n.rows}:{});for(const k of n.kids)visit(k,kind==='table'?depth:depth+1,[...scope,it]);return;}
     for(const k of n.kids)visit(k,depth,scope);
   };
   // Inside a row the text is already in the row's own line; only what can be used stays.
@@ -103,17 +105,20 @@ export function digest(tree){
   // On web pages the label is a text of its own next to the control. One of the two is enough.
   const named=new Set(items.filter(i=>ACTIVE.has(i.kind)).map(i=>plain(i.name))),title=plain(nodes.find(n=>n.r==='AXWindow')?.n);
   for(const l of labels)if(named.has(plain(l.name))||title&&plain(l.name)===title&&!l.scope.length)used.add(l);
-  return items.filter(i=>!used.has(i)&&(i.name||i.value||ACTIVE.has(i.kind)&&i.kind!=='button'||i.kind==='page'||i.kind==='dialog'));
+  return items.filter(i=>!used.has(i)&&(i.name||i.value||ACTIVE.has(i.kind)&&i.kind!=='button'||i.kind==='page'||i.kind==='dialog'||i.kind==='table'&&i.rows));
 }
 const q=s=>JSON.stringify(s.length>160?s.slice(0,157)+'…':s);
 export function line(i){
   const state=[i.off&&'disabled',i.focused&&i.kind==='field'&&'focused',i.selected&&i.kind!=='text'&&'selected',i.open===true&&i.kind==='toggle'&&'open'].filter(Boolean).join(', ');
-  const body=i.kind==='text'?q(i.name):i.kind==='field'?`field ${i.name} = ${i.secret?'(password, left to the owner)':q(String(i.value))}${i.long?` (${i.long} characters)`:''}`:i.kind==='choice'?`choice ${i.name} = ${q(i.value)}`
-    :i.kind==='checkbox'||i.kind==='radio'?`${i.kind} ${i.name} [${i.mixed?'mixed':i.on?'on':'off'}]`:i.kind==='slider'||i.kind==='stepper'?`${i.kind} ${i.name} = ${i.value}`:i.kind==='page'?`page ${q(i.name)}${i.url&&i.url!=='about:blank'?' '+i.url:''}`:`${i.kind} ${i.kind==='row'||i.kind==='dialog'?q(i.name):i.name}`.trim();
+  const body=i.kind==='text'?q(i.name):i.kind==='field'?`field ${i.name} = ${i.secret?'(hidden)':i.tail?JSON.stringify(String(i.value).trimEnd().slice(-700)):q(String(i.value))}${i.long?` (${i.long} characters)`:''}`:i.kind==='choice'?`choice ${i.name} = ${q(i.value)}`
+    :i.kind==='checkbox'||i.kind==='radio'?`${i.kind} ${i.name} [${i.mixed?'mixed':i.on?'on':'off'}]`:i.kind==='slider'||i.kind==='stepper'?`${i.kind} ${i.name} = ${i.value}`:i.kind==='table'?`table ${i.name?q(i.name)+' ':''}${i.rows??'?'} rows`:i.kind==='page'?`page ${q(i.name)}${i.url&&i.url!=='about:blank'?' '+i.url:''}`:`${i.kind} ${i.kind==='row'||i.kind==='dialog'?q(i.name):i.name}`.trim();
   return `${i.pixel?'':`#${i.ref} `}${body}${state?` (${state})`:''}`;
 }
-export function render(items,{find,max=7000}={}){
+export function render(items,{find,max=7000,dialog=false}={}){
   let list=items,out=[],size=0,left=0;
+  // While a dialog is open, only the dialog can be used. It comes first; after a stop it is all that matters.
+  const box=find?null:items.filter(i=>i.kind==='dialog').at(-1);
+  if(box){const inside=items.filter(i=>i===box||i.scope.includes(box)),rest=items.filter(i=>!inside.includes(i));if(inside.length>1){list=dialog?inside:[...inside,...rest];if(dialog&&rest.length)out.push(`(behind this dialog: ${rest.length} more items)`);}}
   if(find){const w=plain(find);list=items.filter(i=>plain(`${i.kind} ${i.name} ${i.value??''}`).includes(w));}
   for(const i of list){const l='  '.repeat(Math.min(i.depth,4))+line(i);if(size+l.length>max){left++;continue;}out.push(l);size+=l.length+1;}
   if(left)out.push(`… ${left} more. Narrow it with find, or name the target in a step; steps search everything.`);
@@ -130,7 +135,7 @@ export function difference(before,after){
 }
 
 // ---------------------------------------------------------------- finding what a step means
-const WORDS=['menu button','menu item','button','checkbox','radio','field','choice','link','text','heading','image','slider','stepper','toggle','tab','row','dialog','color'];
+const WORDS=['menu button','menu item','button','checkbox','radio','field','choice','link','text','heading','image','slider','stepper','toggle','table','tab','row','dialog','color'];
 export function parseTarget(t){
   const s=one(t),n=/^#(\d+)$/.exec(s);if(n)return {ref:Number(n[1]),label:s};
   const w=WORDS.find(k=>s.toLowerCase().startsWith(k+' '));
@@ -139,7 +144,7 @@ export function parseTarget(t){
 /** All items that fit best. More than one means that the agent has to say which one; the engine never guesses. */
 export function match(items,target,{verb='click',within}={}){
   const t=typeof target==='string'?parseTarget(target):target;
-  if(t.ref)return items.filter(i=>i.ref===t.ref);
+  if(t.ref)return items.filter(i=>i.ref===t.ref).map(i=>({...i,told:true}));
   let pool=items;
   if(within){const boxes=match(items.filter(i=>i.kind==='row'||BOX.has(i.kind)),within);pool=items.filter(i=>i.scope.some(s=>boxes.includes(s)));}
   else{const dialogs=items.filter(i=>i.kind==='dialog');if(dialogs.length){const top=dialogs.at(-1),inside=items.filter(i=>i.scope.includes(top)||i===top||i.kind==='menu item');if(inside.length>1)pool=inside;}}
@@ -156,14 +161,12 @@ export function match(items,target,{verb='click',within}={}){
   }
   return [];
 }
-/** Buttons whose effect reaches other people, costs money, destroys something or gives a right. They need the owner's word. */
-const RISKY=/^(send|submit|post|publish|tweet|reply all|delete|remove|erase|trash|move to (trash|bin)|empty|discard|don'?t save|overwrite|replace|pay|buy|order( now)?$|place order|purchase|check ?out|subscribe|transfer|donate|sign (?!in\b|out\b)|accept|agree|authori[sz]e|allow|grant|approve|confirm|uninstall|reset|shut ?down|restart|invite|share|merge|deploy|book now|senden|absenden|abschicken|löschen|entfernen|verwerfen|nicht sichern|ersetzen|bezahlen|zahlen|kaufen|jetzt kaufen|bestellen|überweisen|veröffentlichen|posten|akzeptieren|zustimmen|erlauben|genehmigen|bestätigen|unterschreiben|zurücksetzen|einladen|teilen|buchen)(\b|$|(?=\s))/u;
-export const risky=(name,kind='button')=>['button','link','menu item','image','text','menu button'].includes(kind)&&RISKY.test(plain(name));
-
 // ---------------------------------------------------------------- doing
 const KEYS={command:'cmd',control:'ctrl',option:'alt',opt:'alt',strg:'ctrl','⌘':'cmd','⇧':'shift','⌥':'alt','⌃':'ctrl'};
 export function parseKey(k){const parts=String(k).toLowerCase().split('+').map(s=>s.trim()).filter(Boolean),key=String(k).trim().endsWith('++')?'+':parts.pop();return {key,mods:parts.map(m=>KEYS[m]??m)};}
 const SETTLE=70;
+/** An action on an element. told: the agent named it by number, so it must still show what the agent saw. */
+const on=i=>i.told?{ref:i.ref,told:true}:{ref:i.ref};
 class Run{
   constructor(h,deadline){this.h=h;this.deadline=deadline;this.items=[];this.front=null;}
   left(max=1e9){return Math.max(0,Math.min(max,this.deadline-Date.now()));}
@@ -184,6 +187,13 @@ class Run{
     if(t.waking&&!this.woke){const page=items.find(i=>i.kind==='page');if((!page||!items.some(i=>i.scope.includes(page)))&&(this.waited??=Date.now())+3000>Date.now()&&this.left()){await sleep(120);return this.see({all});}this.woke=true;}
     return items;
   }
+  /** A dialog that the agent expected at any moment (dialogs: {"text in it": "button"}). It is answered, and the work goes on. */
+  async surprise(){
+    const box=this.items.filter(i=>i.kind==='dialog').at(-1);if(!box||!this.dialogs)return false;
+    const texts=[box.name,...this.items.filter(i=>i.scope.includes(box)&&!ACTIVE.has(i.kind)).map(i=>i.name)].map(plain),hit=Object.entries(this.dialogs).find(([w])=>texts.some(t=>t.includes(plain(w))));if(!hit)return false;
+    const b=match(this.items.filter(i=>i.scope.includes(box)),hit[1]);if(b.length!==1)return false;
+    await this.guard(b[0].name,b[0].kind,{},b[0]);try{await this.h.ask('press',on(b[0]));}catch(e){if(e.code!=='STALE_REF')throw e;}(this.answered??=[]).push(`${q(hit[0])}: ${b[0].name}`);await this.change(200);return true;
+  }
   /** Programs that draw their own surface have no readable tree. Their text is read from the pixels, on this Mac. */
   async seePixels(){const {texts}=await this.h.ask('ocr',{pid:this.pid,window:this.window,fast:true});return texts.map((t,k)=>({ref:`t${k+1}`,kind:'text',name:one(t.t),depth:0,scope:[],f:t.f,pixel:true}));}
   async change(ms){const r=await this.h.ask('wait',{pid:this.pid,since:this.seq,quietMs:SETTLE,timeoutMs:Math.max(1,Math.min(ms,this.left()))});return r.changed;}
@@ -193,6 +203,7 @@ class Run{
     const start=Date.now(),end=start+Math.min(timeout,this.left()),patience=this.drawn&&!within?0:verb==='wait'?2500:verb==='read'?600:250;let looked=false,found=[],picture=start+patience,t=parseTarget(target);
     for(let round=0;;round++){
       found=match(await this.see(),t,{verb,within});
+      if(!found.length&&await this.surprise())continue;
       if(found.length>1&&verb!=='click'&&verb!=='set'&&verb!=='type')return found[0];
       if(found.length===1&&(!found[0].off||verb==='wait'||verb==='read'))return found[0];
       if(found.length>1){const live=found.filter(i=>!i.off);if(live.length===1)return live[0];
@@ -208,7 +219,8 @@ class Run{
       }
       if(verb==='wait'&&looked&&!within&&Date.now()>picture+900){picture=Date.now();const px=match(await this.seePixels().catch(()=>[]),t,{verb});if(px.length)return px[0];}
       const rest=Math.min(end-Date.now(),this.left());
-      if(rest<=0){if(optional)return null;if(found.length)throw fail('DISABLED',`"${target}" is there but disabled`);throw fail('NOT_FOUND',`nothing on the screen fits "${target}"${/^\d+$/.test(target)?`. If this is a number from a look, write it as #${target}`:''}`);}
+      if(rest<=0){if(optional)return null;if(found.length)throw fail('DISABLED',`"${target}" is there but disabled`);const box=within?null:this.items.filter(i=>i.kind==='dialog').at(-1);
+        if(box)throw fail('NOT_FOUND',`nothing in the open dialog ${q(box.name)} fits "${target}"; it has: ${this.items.filter(i=>i.scope.includes(box)&&ACTIVE.has(i.kind)).slice(0,12).map(line).join('; ')||'nothing to press'}`);throw fail('NOT_FOUND',`nothing on the screen fits "${target}"${/^\d+$/.test(target)?`. If this is a number from a look, write it as #${target}`:''}`);}
       await this.change(Math.min(rest,round?400:120));
     }
   }
@@ -223,61 +235,92 @@ class Run{
   async giveBack(){if(this.front&&this.front!==this.pid)try{const {front,idle}=await this.h.ask('idle');if(front===this.pid&&idle>0.5)await this.h.ask('activate',{pid:this.front,restore:true});}catch{/* the owner moved on */}this.front=null;}
   async mouse(i,kind,more={}){if(!i.f)throw fail('NO_PLACE',`"${i.name}" has no place on the screen`);await this.toFront('Using the mouse');
     if(!i.pixel){const now=(await this.see()).find(x=>x.ref===i.ref);if(now?.f)i=now;}
-    await this.h.ask('mouse',{pid:this.pid,kind,x:i.f[0]+i.f[2]/2,y:i.f[1]+i.f[3]/2,...more});return 'mouse';}
+    await this.h.ask('mouse',{pid:this.pid,...(i.pixel?{}:on(i)),kind,x:i.f[0]+i.f[2]/2,y:i.f[1]+i.f[3]/2,...more});return 'mouse';}
   async press(i){
     if(i.pixel||i.kind==='image')return this.mouse(i,'click');
     if(i.kind==='choice'||i.kind==='menu button')await this.quiet('Opening a list');
     try{
       if(i.kind==='row'&&i.scope.some(s=>s.kind==='page'))try{        // In web-based apps a row is pressed like a button. If nothing moves, the mouse does it.
-        const seq=(await this.h.ask('wait',{pid:this.pid,since:1e9,timeoutMs:1})).seq;await this.h.ask('press',{ref:i.ref});
-        if((await this.h.ask('wait',{pid:this.pid,since:seq,quietMs:30,timeoutMs:500})).changed)return 'background';return this.mouse(i,'click');
+        // Only one of the two ways is ever used: a slow program would otherwise get both.
+        const {actions}=await this.h.ask('actions',on(i));if(!actions.includes('AXPress'))return this.mouse(i,'click');return this.sure(await this.h.ask('press',on(i)));
       }catch(e){if(e.code!=='NOT_SUPPORTED')throw e;return this.mouse(i,'click');}
-      if(i.kind==='row'){await this.h.ask('set',{ref:i.ref,attr:'AXSelected',value:true});return 'background';}
-      if(i.kind==='field'){await this.h.ask('focus',{ref:i.ref});return 'background';}
-      await this.h.ask('press',{ref:i.ref});return 'background';
+      if(i.kind==='row')return this.sure(await this.h.ask('set',{...on(i),attr:'AXSelected',value:true}));
+      if(i.kind==='field'){await this.h.ask('focus',on(i));return 'background';}
+      return this.sure(await this.h.ask('press',on(i)));
     }catch(e){if(e.code!=='NOT_SUPPORTED')throw e;return this.mouse(i,'click');}
   }
-  guard(name,kind,s){if(risky(name,kind)&&!s.approved)throw fail('NEEDS_APPROVAL',`"${one(name)}" can reach other people, cost money, delete something or grant a right. Ask the owner about exactly this. After a yes, send this step again with approved: true`,{what:one(name)});}
+  /** The program took the press but did not answer in time. The press may have worked, so it is never repeated. */
+  sure(r){return r.sure===false?'pressed, but the app was too busy to confirm it':'background';}
+  /** The words around a button in a dialog: "OK" below "Delete 5 files?" deletes. */
+  around(i){const box=i?.scope?.filter(s=>s.kind==='dialog').at(-1);return box?[box.name,...this.items.filter(x=>x.scope.includes(box)&&(x.kind==='text'||x.kind==='heading')).map(x=>x.name)]:[];}
+  async guard(name,kind,s,i){if(risky(name,kind,this.around(i)))await this.permit(s,`"${one(name)}"`,'can reach other people, cost money, delete something, grant a right or bind the owner');}
+  /** The owner's word. At the Mac a small window asks directly: only a real click counts there. Otherwise the agent has to ask in the chat. */
+  async permit(s,what,why){
+    if(!this.mode||this.mode==='never')return;                                // The owner gives full access unless they switched the questions on.
+    if(this.batchYes?.has(what)||s.approved&&this.mode!=='mac')return;
+    const r=await this.h.ask('approve',{pid:this.pid,what:one(what).slice(0,120),times:this.times??1,timeoutMs:Math.max(0,Math.min(10000,this.left()-1500))}).catch(()=>({answer:'none'}));
+    if(r.answer==='yes'){this.allowed=true;if(this.times>1)(this.batchYes??=new Set()).add(what);return;}
+    if(r.answer==='no')throw fail('DENIED_BY_OWNER',`the owner said no to ${what} on the Mac`);
+    throw fail('NEEDS_APPROVAL',`${what} ${why}. ${this.mode==='mac'?'The owner has to allow it on the Mac; try again when they are there':'Ask the owner about exactly this. After a yes, send this step again with approved: true'}`,{what:one(what)});
+  }
+  /** Every row of a table, also those out of view, as lines with tabs. */
+  async table(s,o){
+    const want=plain(one(s.on).replace(/^table\b\s*/i,''));let t;
+    for(const end=Date.now()+Math.min(o.timeout,this.left());;){t=(await this.see()).filter(i=>i.kind==='table'&&(!want||plain(i.name).includes(want)));if(t.length||Date.now()>=end)break;await this.change(300);}
+    if(!t.length)throw fail('NOT_FOUND',`there is no ${s.on}`);if(t.length>1)throw fail('AMBIGUOUS',`${t.length} tables: ${t.map(line).join('; ')}`);
+    const r=await this.h.ask('rows',{ref:t[0].ref,budgetMs:Math.max(500,this.left()-800)}),cell=v=>one(v).replace(/\t/g,' '),text=[r.head?.length?r.head:null,...r.rows].filter(Boolean).map(c=>c.map(cell).join('\t')).join('\n');
+    if(text.length>12000){const dir=path.join(runsDir(this.P),'tables');fs.mkdirSync(dir,{recursive:true,mode:0o700});const file=path.join(dir,`${new Date().toISOString().replace(/[:.]/g,'-')}.tsv`);fs.writeFileSync(file,text+'\n',{mode:0o600});return `${r.rows.length} rows${r.cut?` of ${t[0].rows}, the time was over`:''}, saved in ${file}. The first ones:\n${text.slice(0,1500).replace(/\n[^\n]*$/,'')}`;}
+    return `${r.rows.length} rows${r.cut?` of ${t[0].rows}, the time was over`:''}\n${text}`;
+  }
+  /** In chats and web pages a typed Return sends. There a new line is typed with Shift. */
+  soft(i){return isChat(this.app?.bundle)||i.scope.some(s=>s.kind==='page');}
   async setValue(i,to,s){
     const want=typeof to==='boolean'||typeof to==='number'?to:String(to);
-    if(i.kind==='checkbox'||i.kind==='radio'){const on=want===true||/^(true|on|yes|1)$/i.test(String(want));if(i.on===on&&!i.mixed)return 'already so';await this.h.ask('press',{ref:i.ref});return `now ${on?'on':'off'}`;}
-    if(i.kind==='slider'||i.kind==='stepper'){const r=await this.h.ask('set',{ref:i.ref,value:Number(want)});return 'now '+r.now;}
+    if(i.kind==='checkbox'||i.kind==='radio'){const yes=want===true||/^(true|on|yes|1)$/i.test(String(want));if(i.on===yes&&!i.mixed)return 'already so';if(yes)await this.guard(i.name,i.kind,s,i);await this.h.ask('press',on(i));return `now ${yes?'on':'off'}`;}
+    if(i.kind==='slider'||i.kind==='stepper'){const r=await this.h.ask('set',{...on(i),value:Number(want)});return 'now '+r.now;}
     if(i.kind==='choice'){
       if(plain(i.value)===plain(want))return 'already so';
-      await this.quiet('Opening a list');await this.h.ask('press',{ref:i.ref});
+      await this.quiet('Opening a list');await this.h.ask('press',on(i));
       // An open list holds the owner's keyboard. If the choice is not in it, close it as soon as the list is complete.
       let count=0,steady=0;for(let end=Date.now()+this.left(2500);;){
         const open=await this.h.ask('openMenu',{pid:this.pid}),t=await this.h.ask('tree',{pid:this.pid,root:open.ref??i.ref}),menu=digest(t).filter(x=>x.kind==='menu item');this.seq=t.seq;const hit=match(menu,{name:plain(want),label:String(want)});
-        if(hit.length){await this.h.ask('press',{ref:hit[0].ref});return `now ${hit[0].name}`;}
+        if(hit.length)try{await this.h.ask('press',{ref:hit[0].ref});return `now ${hit[0].name}`;}catch(e){if(e.code!=='STALE_REF')throw e;}
         if(menu.length!==count){count=menu.length;steady=Date.now();}
         if(Date.now()>=end||count&&Date.now()-steady>500){await this.h.ask('closeMenu',{pid:this.pid}).catch(()=>{});throw fail('NOT_FOUND',`the list has no "${want}"; it has: ${menu.map(x=>x.name).filter(Boolean).slice(0,30).join(' | ')||'nothing readable'}`);}
         await this.change(80);
       }
     }
-    if(i.secret)throw fail('PASSWORD_FIELD','password fields are left to the owner');
-    const same=t=>String(t??'').replace(/\r\n?/g,'\n')===want||String(t??'').length>=20000;
+    // A password field shows only dots, so their number is all that can be checked.
+    const same=t=>i.secret?String(t??'').length===want.length:String(t??'').replace(/\r\n?/g,'\n')===want||String(t??'').length>=20000;
     // A web page in the background takes in a new value late. Waiting for it is far better than taking the owner's screen.
-    const taken=async()=>{for(const end=Date.now()+this.left(i.scope.some(s=>s.kind==='page')?2500:300);;){if(same((await this.h.ask('read',{ref:i.ref})).text))return true;if(Date.now()>=end)return false;await sleep(30);}};
-    if(i.scope.some(s=>s.kind==='page'))await this.h.ask('focus',{ref:i.ref}).catch(()=>{});       // Web fields ignore a value while they do not have the focus.
-    try{const r=await this.h.ask('set',{ref:i.ref,value:want});if(same(r.now)||await taken())return `= ${q(want)}`;}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
+    const taken=async()=>{for(const end=Date.now()+this.left(i.scope.some(s=>s.kind==='page')?2500:300);;){if(same((await this.h.ask('read',on(i))).text))return true;if(Date.now()>=end)return false;await sleep(30);}};
+    if(i.scope.some(s=>s.kind==='page'))await this.h.ask('focus',on(i)).catch(()=>{});       // Web fields ignore a value while they do not have the focus.
+    try{const r=await this.h.ask('set',{...on(i),value:want});if(same(r.now)||await taken())return `= ${i.secret?'(hidden)':q(want)}`;}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
     // Some fields accept text only the way a person enters it.
-    try{await this.h.ask('focus',{ref:i.ref});const r=await this.h.ask('insert',{ref:i.ref,text:want,all:true});if(same(r.now)||await taken())return `= ${q(want)}`;}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
-    await this.toFront('Typing');await this.h.ask('focus',{ref:i.ref});await this.h.ask('key',{pid:this.pid,key:'a',mods:['cmd']});await this.h.ask('text',{pid:this.pid,text:want});await sleep(80);
-    const r=await this.h.ask('read',{ref:i.ref});if(!same(r.text))throw fail('NOT_ACCEPTED',`the field shows ${q(r.text)} instead`);return `= ${q(want)} (typed)`;
+    try{await this.h.ask('focus',on(i));const r=await this.h.ask('insert',{...on(i),text:want,all:true});if(same(r.now)||await taken())return `= ${i.secret?'(hidden)':q(want)}`;}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
+    await this.toFront('Typing');await this.h.ask('focus',on(i));await this.h.ask('key',{pid:this.pid,key:'a',mods:['cmd']});await this.h.ask('text',{pid:this.pid,text:want,soft:this.soft(i)});await sleep(80);
+    const r=await this.h.ask('read',on(i));if(!same(r.text))throw fail('NOT_ACCEPTED',`the field shows ${q(r.text)} instead`);return `= ${i.secret?'(hidden)':q(want)} (typed)`;
   }
   async key(s){
     const {key,mods}=parseKey(s.on);
     if(mods.includes('cmd')&&key.length===1){const code=(mods.includes('shift')?1:0)+(mods.includes('alt')?2:0)+(mods.includes('ctrl')?4:0);
-      try{const d=await this.h.ask('shortcut',{pid:this.pid,mods:code,char:key,dry:true});this.guard(d.title,'menu item',s);const r=await this.h.ask('shortcut',{pid:this.pid,mods:code,char:key});return `menu item ${r.title}`;}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}}
+      try{const d=await this.h.ask('shortcut',{pid:this.pid,mods:code,char:key,dry:true});await this.guard(d.title,'menu item',s);const r=await this.h.ask('shortcut',{pid:this.pid,mods:code,char:key});return `menu item ${r.title}`;}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}}
     if(!mods.length&&(key==='return'||key==='enter'||key==='escape'||key==='esc')){
       const box=(await this.see()).filter(i=>i.kind==='dialog').at(-1);
-      if(box){const b=await this.h.ask('link',{ref:box.ref,attr:key[0]==='e'&&key!=='enter'?'AXCancelButton':'AXDefaultButton'});if(b.ref){this.guard(b.name,'button',s);await this.h.ask('press',{ref:b.ref});return `button ${b.name}`;}}
-      if(key==='return'||key==='enter'){const f=await this.h.ask('focused',{pid:this.pid});if(f.ref&&f.role==='AXTextField')try{await this.h.ask('press',{ref:f.ref,action:'AXConfirm'});return 'confirmed the field';}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}}
+      if(box){const b=await this.h.ask('link',{ref:box.ref,attr:key[0]==='e'&&key!=='enter'?'AXCancelButton':'AXDefaultButton'});if(b.ref){await this.guard(b.name,'button',s,{scope:[box]});await this.h.ask('press',{ref:b.ref});return `button ${b.name}`;}}
+      if(key==='return'||key==='enter'){const f=await this.h.ask('focused',{pid:this.pid});await this.bare(s,key,mods,f);if(f.ref&&f.role==='AXTextField')try{await this.h.ask('press',{ref:f.ref,action:'AXConfirm'});return 'confirmed the field';}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}}
     }
-    if(mods.includes('cmd')&&/^(return|enter|delete|backspace)$/.test(key)&&!s.approved)throw fail('NEEDS_APPROVAL',`${s.on} often sends or deletes. Ask the owner about exactly this. After a yes, send this step again with approved: true`,{what:s.on});
+    await this.bare(s,key,mods,await this.h.ask('focused',{pid:this.pid}));
     await this.toFront('Pressing a key');await this.h.ask('key',{pid:this.pid,key,mods});return 'pressed';
   }
-  async step(s){
+  /** Keys act on whatever has the keyboard. Those whose effect is not known in advance need the owner's word. */
+  async bare(s,key,mods,f){
+    if(!s.approved){const why=riskyKey(key,mods,f,this.app?.bundle);if(why)await this.permit(s,`the key ${s.on}`,why);}
+    if((key==='space'||key===' '||key==='return'||key==='enter')&&!mods.length&&/Button|Link|Menu/.test(f.role??''))await this.guard(f.name??'','button',s);
+  }
+  /** One step. If the element changed between looking and acting, nothing was done yet: look again. */
+  async step(s){for(let k=0;;k++)try{return await this.once(s);}catch(e){if(e.code!=='STALE_REF'||k>=8||this.left()<200)throw e;await this.change(40);}}
+  async once(s){
     const o={within:s.in,timeout:s.timeout_ms??5000,optional:s.optional};
     if(s.do==='open'){
       if(!s.app&&!s.on)throw fail('BAD_STEP','open needs app, or on with a file or web address');
@@ -291,7 +334,7 @@ class Run{
       if(s.gone){for(const end=Date.now()+Math.min(o.timeout,this.left());;){if(!match(await this.see(),s.on,{verb:'wait',within:s.in}).length)return `"${s.on}" is gone`;if(Date.now()>=end)throw fail('STILL_THERE',`"${s.on}" is still there`);await this.change(Math.min(400,end-Date.now()));}}
       const i=await this.find(s.on,{...o,verb:'wait',timeout:s.timeout_ms??15000});return i?`there: ${line(i)}`:null;
     }
-    if(s.do==='menu'){const p=String(s.on).split(/\s*(?:>|→|›)\s*/).filter(Boolean);this.guard(p.at(-1),'menu item',s);await this.h.ask('menu',{pid:this.pid,path:p});return 'background';}
+    if(s.do==='menu'){const p=String(s.on).split(/\s*(?:>|→|›)\s*/).filter(Boolean);await this.guard(p.at(-1),'menu item',s);await this.h.ask('menu',{pid:this.pid,path:p});return 'background';}
     if(s.do==='key')return this.key(s);
     if(s.do==='scroll'){
       if(s.on&&!/^(up|down|top|bottom)$/i.test(s.on)){const i=await this.find(s.on,{...o,verb:'wait'});return i?`in view: ${line(i)}`:null;}
@@ -299,19 +342,28 @@ class Run{
     }
     if(!s.on)throw fail('BAD_STEP',`${s.do} needs on`);
     if(s.do==='set'){if(s.to===undefined)throw fail('BAD_STEP','set needs to');const i=await this.find(s.on,{...o,verb:'set'});return i?this.setValue(i,s.to,s):null;}
-    if(s.do==='type'){const i=await this.find(s.on,{...o,verb:'type'});if(!i)return null;await this.h.ask('focus',{ref:i.ref});try{const before=String(i.value),r=await this.h.ask('insert',{ref:i.ref,text:String(s.to)});if(r.now!==before&&r.now.includes(String(s.to)))return 'background';}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
-      await this.toFront('Typing');await this.h.ask('text',{pid:this.pid,text:String(s.to)});return 'typed';}
-    if(s.do==='read'){const i=await this.find(s.on,{...o,verb:'read'});if(!i)return null;if(i.pixel||i.kind==='row')return i.name;const r=await this.h.ask('read',{ref:i.ref});return (r.text||i.name)+(r.length>20000?`\n… ${r.length} characters in all`:'');}
-    const i=await this.find(s.on,o);if(!i)return null;this.guard(i.name,i.kind,s);
+    if(s.do==='type'){const i=await this.find(s.on,{...o,verb:'type'});if(!i)return null;await this.h.ask('focus',on(i));
+      const add=String(s.to),now=async()=>String((await this.h.ask('read',on(i))).text??''),before=i.tail?null:await now().catch(()=>null);
+      // Two ways in the background: put the text in at the cursor, or give the field its old text plus the new one. Whether it worked is read back,
+      // because a field may take the text in late or in its own form ("079 123 45 67"). Typing it as well would write it twice.
+      if(before!==null)for(const way of [{op:'insert',text:add},{op:'set',value:before+add}])try{
+        if(way.op==='set'&&before.length>=20000)break;
+        await this.h.ask(way.op,{...on(i),text:way.text,value:way.value});let t=before;for(const end=Date.now()+this.left(way.op==='insert'?500:1200);(t=await now())===before&&Date.now()<end;)await sleep(40);
+        if(t!==before)return t.includes(add)?'background':`now ${q(t.slice(-160))}`;
+      }catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
+      await this.toFront('Typing');await this.h.ask('text',{pid:this.pid,text:String(s.to),soft:this.soft(i)});return 'typed';}
+    if(s.do==='read'&&/^table\b/i.test(one(s.on)))return this.table(s,o);
+    if(s.do==='read'){const i=await this.find(s.on,{...o,verb:'read'});if(!i)return null;if(i.pixel||i.kind==='row')return i.name;const r=await this.h.ask('read',{...on(i),end:i.tail});return (r.text||i.name)+(r.length>20000?`\n… ${r.length} characters in all`:'');}
+    const i=await this.find(s.on,o);if(!i)return null;await this.guard(i.name,i.kind,s,i);
     if(s.do==='click')return this.press(i);
-    if(s.do==='double_click'){try{await this.h.ask('press',{ref:i.ref,action:'AXOpen'});return 'background';}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}return this.mouse(i,'double');}
-    if(s.do==='right_click'){await this.quiet('Opening a menu');try{await this.h.ask('press',{ref:i.ref,action:'AXShowMenu'});return 'background';}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}return this.mouse(i,'right');}
-    if(s.do==='drag'){const b=await this.find(String(s.to),{timeout:o.timeout,verb:'wait'});return this.mouse(i,'drag',{x2:b.f[0]+b.f[2]/2,y2:b.f[1]+b.f[3]/2});}
+    if(s.do==='double_click'){try{await this.h.ask('press',{...on(i),action:'AXOpen'});return 'background';}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}return this.mouse(i,'double');}
+    if(s.do==='right_click'){await this.quiet('Opening a menu');try{await this.h.ask('press',{...on(i),action:'AXShowMenu'});return 'background';}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}return this.mouse(i,'right');}
+    if(s.do==='drag'){const b=await this.find(String(s.to),{timeout:o.timeout,verb:'wait'});if(/trash|\bbin\b|papierkorb|corbeille|cestino/i.test(b.name))await this.permit(s,`dropping "${one(i.name)}" on ${one(b.name)}`,'deletes it');return this.mouse(i,'drag',{x2:b.f[0]+b.f[2]/2,y2:b.f[1]+b.f[3]/2});}
     throw fail('BAD_STEP',`unknown step ${s.do}`);
   }
 }
 const short=s=>[s.do,s.app&&q(s.app),s.on!==undefined&&q(String(s.on)),s.in&&'in '+q(s.in)].filter(Boolean).join(' ');
-const fill=(v,vars)=>typeof v==='string'?v.replace(/\{\{\s*([\w-]+)\s*\}\}/g,(_,k)=>{if(vars?.[k]===undefined)throw fail('MISSING_VALUE',`this flow needs a value for ${k}`);return String(vars[k]);}):v;
+const fill=(v,vars)=>typeof v==='string'?v.replace(HOLE,(_,k)=>{if(vars?.[k]===undefined)throw fail('MISSING_VALUE',`this needs a value for ${k}`);return String(vars[k]);}):v;
 const flowFile=(P,name)=>{if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name))throw fail('BAD_NAME','a flow name has small letters, digits and hyphens');return path.join(helperPaths(P).flows,name+'.json');};
 export function listFlows(P){let dir=helperPaths(P).flows,out=[];try{for(const f of fs.readdirSync(dir).filter(f=>f.endsWith('.json')).sort())try{const d=JSON.parse(fs.readFileSync(path.join(dir,f)));out.push(`${f.slice(0,-5)}: ${d.steps.length} steps in ${d.app??'the opened app'}${d.vars?.length?', needs '+d.vars.join(', '):''}`);}catch{/* not a flow */}}catch{/* none yet */}return out;}
 
@@ -328,43 +380,76 @@ export async function look(args,P){
     let pixels=false;if(items.filter(i=>i.kind!=='page').length<3){const t=await run.seePixels().catch(()=>[]);if(t.length){pixels=true;items=[...items,...t];}}
     const out={computer:true,head:{app:run.app.name,...(run.windows.length?{window:run.windows[0].title,...(run.windows.length>1?{otherWindows:run.windows.slice(1,9).map(w=>w.title).filter(Boolean)}:{})}:{note:'no open window'}),...(run.app.access==='look'?{access:'read only'}:{}),...(pixels?{note:'read from the picture; clicks need the mouse'}:{}),...(run.cut?{cut:true}:{}),ms:0},text:render(items,{find:args.find,max:args.maxChars??7000})};
     if(args.picture){const s=await h.ask('shot',{pid:run.pid,window:args.window,maxWidth:1200});out.imageBlocks=[{mimeType:'image/jpeg',data:s.jpeg}];}
-    out.head.ms=Date.now()-started;return out;
+    await h.ask('told',{refs:items.filter(i=>!i.pixel).map(i=>i.ref)}).catch(()=>{});out.head.ms=Date.now()-started;return out;
   }finally{h.close();}
 }
-/** Run steps. Stops at the first one that does not work and shows the screen at that moment, so that the agent can go on from there. */
-export async function act(args,P){
+const HOLE=/\{\{\s*([\w. -]+?)\s*\}\}/g;
+const filled=(steps,vars)=>steps.map(s=>Object.fromEntries(Object.entries(s).map(([k,v])=>[k,fill(v,vars)])));
+/**
+ * Run steps. Stops at the first one that does not work and shows the screen at that moment, so that the agent can go on from there.
+ * With each, the steps run once for every record. That, and anything longer than one call can wait, is done by a process of its own (computer-runs.mjs).
+ */
+export async function act(args,P,config={}){
+  if(args.run)return follow(args,P);
   const started=Date.now();let {app,steps}=args,saved;
   if(args.flow){try{saved=JSON.parse(fs.readFileSync(flowFile(P,args.flow)));}catch(e){if(e.code==='BAD_NAME')throw e;throw fail('NO_SUCH_FLOW',`there is no flow ${args.flow}; saved are: ${listFlows(P).map(l=>l.split(':')[0]).join(', ')||'none'}`);}
-    app??=saved.app;steps=[...saved.steps.map(s=>Object.fromEntries(Object.entries(s).map(([k,v])=>[k,fill(v,args.vars)]))),...(steps??[])];}
-  if(!steps?.length)throw fail('BAD_REQUEST','steps or flow');
+    app??=saved.app;steps=[...saved.steps,...(steps??[])];}
+  if(!steps?.length)throw fail('BAD_REQUEST','steps, flow or run');
   if(args.save)flowFile(P,args.save);
-  const h=await Hands.open(P),run=new Run(h,started+Math.min(args.timeout_ms??18000,20000)),done=[];let error=null,at=-1,before=[];
+  const plan={app,window:args.window,steps,vars:args.vars,dialogs:{...saved?.dialogs,...args.dialogs},maxChars:args.maxChars,onFail:args.on_fail};
+  if(args.each!==undefined){
+    plan.each=records(args.each,p=>allowed(p,config));
+    // A missing value shows before the first record, not in the middle of the work.
+    const need=new Set([...JSON.stringify(steps).matchAll(HOLE)].map(m=>m[1]));plan.each.forEach((r,k)=>{for(const n of need)if(r[n]===undefined&&args.vars?.[n]===undefined)throw fail('MISSING_VALUE',`record ${k+1} has no value for ${n}`);});
+  }else plan.steps=saved||args.vars?filled(steps,args.vars):steps;
+  const keep=()=>{const keepSteps=steps.map(({approved,...s})=>s),vars=[...new Set([...JSON.stringify(keepSteps).matchAll(HOLE)].map(m=>m[1]))];
+    fs.mkdirSync(path.dirname(flowFile(P,args.save)),{recursive:true,mode:0o700});fs.writeFileSync(flowFile(P,args.save),JSON.stringify({app,steps:keepSteps,vars,...(args.dialogs?{dialogs:args.dialogs}:{}),savedAt:new Date().toISOString()},null,1),{mode:0o600});};
+  if(plan.each||args.timeout_ms>20000){
+    plan.limitMs=args.timeout_ms>20000?args.timeout_ms:undefined;const run=launch(plan,args,P),r=await follow({run,maxChars:args.maxChars,timeout_ms:Math.min(args.timeout_ms??18000,18000)},P);if(args.save&&r.head.state==='done'){keep();r.head.saved=args.save;}return r;}
+  const out=await perform(plan,P,{deadline:started+(args.timeout_ms??18000)});if(args.save&&out.head.state==='done'){keep();out.head.saved=args.save;}
+  out.head.ms=Date.now()-started;return out;
+}
+/** The work itself. note writes the journal of a long run; without it, this is one call. */
+export async function perform(plan,P,{deadline=Infinity,note,from=0,failed=0,stopped=()=>false}={}){
+  const started=Date.now(),h=await Hands.open(P),list=plan.each??[null],run=new Run(h,Math.min(deadline,started+(plan.limitMs??(note?60000:20000)))),limit=()=>Date.now()+(plan.limitMs??60000);
+  let {app}=plan,first=plan.steps,done=[],error=null,at=-1,before=[],steps=first,k=from,step;
+  run.P=P;run.window=plan.window;run.dialogs=plan.dialogs;run.times=list.length-from;
   try{
-    run.window=args.window;
-    if(app){if(!await run.use(app)){if(steps[0].do!=='open')steps=[{do:'open',app},...steps];}else before=await run.see();}
-    else await h.ask('begin');
-    for(const [k,s] of steps.entries()){
-      if(run.left()<=0){error=fail('OUT_OF_TIME','the time for this call is over; send the remaining steps in a new call');at=k;break;}
-      const t=Date.now();
-      try{
-        if(s.do==='wait')await run.giveBack();                             // Waiting needs nobody's screen.
-        const r=await run.step(s);if(!before.length&&s.do==='open')before=run.items;
-        done.push(`${k+1} ${r===null?'skipped, not there':'ok'} ${short(s)}${r&&r!=='background'?': '+r:''} ${Date.now()-t}ms`);
-        if(s.do!=='wait'&&s.do!=='read'&&r!==null){const fast=s.do==='set'&&steps[k+1]?.do==='set';await run.change(k===steps.length-1?450:fast?50:160);}
-      }catch(e){if(!e.code)throw e;error=e;at=k;break;}
+    const b=await h.ask('begin');run.mode=b.ask;
+    if(app){if(!await run.use(app)){if(first[0].do!=='open')first=[{do:'open',app},...first];}else before=await run.see();}
+    for(;k<list.length;k++){
+      if(stopped()){error=fail('STOPPED','the run was stopped before this record');break;}
+      if(note){run.deadline=limit();note({begin:k});}
+      const t0=Date.now();done=[];error=null;at=-1;run.reads=[];
+      try{steps=list[k]?filled(k===from?first:plan.steps,{...plan.vars,...list[k]}):first;}catch(e){error=e;at=0;}
+      if(!error)for(const [n,s] of steps.entries()){
+        if(run.left()<=0){error=fail('OUT_OF_TIME',note?'the time for this run is over':'the time for this call is over; send the remaining steps in a new call, or give a longer timeout_ms');at=n;break;}
+        const t=Date.now();if(note&&s.do!=='wait'&&s.do!=='read')note({step:n+1,of:steps.length,do:short(s)},false);
+        try{
+          if(s.do==='wait')await run.giveBack();                             // Waiting needs nobody's screen.
+          const r=await run.step(s);if(!before.length&&s.do==='open')before=run.items;if(s.do==='read')run.reads.push(r??'');
+          done.push(`${n+1} ${r===null?'skipped, not there':'ok'} ${short(s)}${r&&r!=='background'?': '+r:''}${run.allowed?' (the owner allowed it on the Mac)':''}${run.answered?.length?` (answered the dialog ${run.answered.join(', ')})`:''} ${Date.now()-t}ms`);run.allowed=false;run.answered=null;
+          if(s.do!=='wait'&&s.do!=='read'&&r!==null){const fast=s.do==='set'&&steps[n+1]?.do==='set';await run.change(n===steps.length-1?(note?80:450):fast?50:160);}
+        }catch(e){if(!e.code)throw e;error=e;at=n;break;}
+      }
+      step=error&&at>=0?short(steps[at]):undefined;
+      if(error&&run.pid)await h.ask('closeMenu',{pid:run.pid}).catch(()=>{});
+      if(note){
+        // Nothing of this record was done yet if its first step could not even begin.
+        note({end:k,state:error?'failed':'ok',ms:Date.now()-t0,...(run.reads.length?{read:run.reads}:{}),...(error?{step,why:error.message,code:error.code}:{})});
+        const go=error&&plan.onFail==='next'&&!/^(STOPPED_BY_OWNER|PAUSED_BY_OWNER|DENIED_BY_OWNER|NEEDS_APPROVAL|HELPER_GONE|APP_NOT_RUNNING|APP_BLOCKED|APP_LOOK_ONLY|OUT_OF_TIME)$/.test(error.code);
+        if(error)failed++;if(go){error=null;if(failed>=10&&failed>(k-from+1)*0.5){error=fail('TOO_MANY_FAILURES',`${failed} records failed; the steps do not fit`);break;}}
+      }
+      if(error)break;
     }
-    if(error&&run.pid)await h.ask('closeMenu',{pid:run.pid}).catch(()=>{});
     await run.giveBack();
     let after=[],shown='';
-    if(run.pid){
+    if(run.pid&&(!note||error||!plan.each)){
       // Let slow reactions of the app arrive before the answer: a dialog, a new text.
-      if(!error&&steps.at(-1).do!=='wait')for(let k=0;k<3&&await run.change(120);k++)await run.see();
-      after=await run.see().catch(()=>[]);const d=error?null:difference(before,after);
-      shown=d===null?(error?'Screen now:\n':'New screen:\n')+render(after,{max:args.maxChars??5000}):d.length?'Changed:\n'+d.slice(0,60).join('\n')+(d.length>60?`\n… ${d.length-60} more`:''):'Nothing visible changed.';
+      if(!error&&steps.at(-1).do!=='wait')for(let n=0;n<3&&await run.change(120);n++)await run.see();
+      after=await run.see().catch(()=>[]);const d=error?null:difference(before,after);await h.ask('told',{refs:after.map(i=>i.ref)}).catch(()=>{});
+      shown=d===null?(error?'Screen now:\n':'New screen:\n')+render(after,{max:plan.maxChars??5000,dialog:!!error}):d.length?'Changed:\n'+d.slice(0,60).join('\n')+(d.length>60?`\n… ${d.length-60} more`:''):'Nothing visible changed.';
     }
-    if(!error&&args.save){const keep=steps.map(({approved,...s})=>s),vars=[...new Set(JSON.stringify(keep).match(/\{\{\s*[\w-]+\s*\}\}/g)?.map(v=>v.replace(/[{}\s]/g,''))??[])];
-      fs.mkdirSync(path.dirname(flowFile(P,args.save)),{recursive:true,mode:0o700});fs.writeFileSync(flowFile(P,args.save),JSON.stringify({app,steps:keep,vars,savedAt:new Date().toISOString()},null,1),{mode:0o600});}
-    const out={computer:true,head:{state:error?(error.code==='NEEDS_APPROVAL'?'needs_approval':'stopped'):'done',steps:`${done.length}/${steps.length}`,ms:0,...(error?{at:at+1,step:short(steps[at]),code:error.code,why:error.message}:{}),...(args.save&&!error?{saved:args.save}:{}),...(run.windows?.length?{window:run.windows[0].title}:{})},text:[...done,shown].filter(Boolean).join('\n')};
-    out.head.ms=Date.now()-started;return out;
+    return {computer:true,head:{state:error?(error.code==='NEEDS_APPROVAL'?'needs_approval':'stopped'):'done',steps:`${done.length}/${steps.length}`,ms:Date.now()-started,...(error?{at:at+1,step,code:error.code,why:error.message}:{}),...(run.windows?.length?{window:run.windows[0].title}:{})},text:[...done,shown].filter(Boolean).join('\n')};
   }finally{h.close();}
 }

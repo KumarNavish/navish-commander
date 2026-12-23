@@ -277,19 +277,24 @@ register('commander_browser_workflow','Use this for an authorized bounded Ego Li
 
 const appStep=z.object({
   do:z.enum(['click','set','type','key','menu','open','wait','read','scroll','double_click','right_click','drag']),
-  on:z.string().min(1).max(2000).optional().describe('Target by name ("Save", "button Save", "field Email") or number from a look ("#12"). key: "cmd+s". menu: "File > Export > As PDF". open: web address or file. wait: text to wait for.'),
+  on:z.string().min(1).max(2000).optional().describe('Target by name ("Save", "button Save", "field Email") or number from a look ("#12"). key: "cmd+s". menu: "File > Export > As PDF". open: web address or file. wait: text to wait for. read: "table" gives every row, also those out of view.'),
   to:z.union([z.string().max(20000),z.boolean(),z.number()]).optional().describe('set: the new text, choice or on/off. type: text to add. drag: the destination.'),
   in:z.string().max(500).optional().describe('Row, dialog or page that contains the target.'),
   app:z.string().max(200).optional().describe('open: the app to start or switch to.'),
   gone:z.boolean().optional().describe('wait until it is gone.'),optional:z.boolean().optional().describe('Go on if it is not there.'),
-  approved:z.boolean().optional().describe('Only after the owner said yes to exactly this step.'),
+  approved:z.boolean().optional().describe('Only used if the owner switched questions on: they said yes to exactly this step.'),
   timeout_ms:z.number().int().min(50).max(20000).optional()}).strict();
 register('commander_computer_look','Read an app on the screen as text: each button, field, row and text has a number and a name. Works for apps in the background. Without app: the open apps and saved flows. find shows only matching lines; picture adds a screenshot when looks matter.',
   {device:z.literal('local').default('local'),app:z.string().min(1).max(200).optional(),window:z.string().max(500).optional().describe('Part of a window title.'),find:z.string().max(200).optional(),
     all:z.boolean().optional().describe('Also what is scrolled out of view.'),picture:z.boolean().optional(),maxChars:z.number().int().min(200).max(30000).optional()},true,args=>execute('computer_look',args));
-register('commander_computer_act','Operate Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. Prefer set (field, choice, checkbox) to click and type. The reply lists the steps and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. needs_approval means: ask the owner first. Works in the background; steps that need the real mouse or keyboard wait until the owner pauses. Passwords are left to the owner. save stores the steps as a flow for all agents ({{name}} marks a value); flow runs one.',
+register('commander_computer_act','Operate Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. Prefer set (field, choice, checkbox) to click and type. The reply lists the steps and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. Works in the background; steps that need the real mouse or keyboard wait until the owner pauses. For the same work on many records give each: the steps run once per record, {{name}} takes its value, and one call does hundreds. Long work goes on by itself: state running means call again with run. save stores the steps as a flow for all agents; flow runs one.',
   {...mutation,device:z.literal('local').default('local'),app:z.string().min(1).max(200).optional(),window:z.string().max(500).optional(),steps:z.array(appStep).min(1).max(60).optional(),
-    flow:id.optional(),vars:z.record(z.string(),z.union([z.string(),z.number(),z.boolean()])).optional(),save:id.optional(),timeout_ms:z.number().int().min(500).max(20000).optional(),maxChars:z.number().int().min(200).max(30000).optional()},false,args=>execute('computer_act',args));
+    flow:id.optional(),vars:z.record(z.string(),z.union([z.string(),z.number(),z.boolean()])).optional(),save:id.optional(),
+    each:z.union([z.array(z.record(z.string(),z.union([z.string(),z.number(),z.boolean()]))).min(1).max(5000),z.string().max(4096)]).optional().describe('Records, or the path of a CSV, TSV or JSON file with them.'),
+    on_fail:z.enum(['stop','next']).optional().describe('With each: stop (default) or go on with the next record.'),
+    dialogs:z.record(z.string(),z.string()).optional().describe('Answers for dialogs that may appear at any time: {"text in it": "button"}.'),
+    run:z.string().max(40).optional().describe('Follow a long run.'),resume:z.boolean().optional().describe('Take up an interrupted or stopped run; no record is done twice.'),stop:z.boolean().optional(),
+    timeout_ms:z.number().int().min(500).max(3600000).optional().describe('Above 20000 the work goes on by itself. With each: the limit per record.'),maxChars:z.number().int().min(200).max(30000).optional()},false,args=>execute('computer_act',args));
 
 // Advertise what a model needs in order to call a tool. Limits and patterns are still enforced on every call; spelling
 // them out for each argument would only cost every conversation several thousand tokens.

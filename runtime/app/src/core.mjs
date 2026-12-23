@@ -86,7 +86,7 @@ async function executeLocal(tool,args,ctx){const {P,config}=ctx; switch(tool){
   case 'kill_process': return killProcessTool(args);
   case 'browser_command': return browserCommandTool(args,config);
   case 'computer_look': return computerLook(args,P);
-  case 'computer_act': return computerAct(args,P);
+  case 'computer_act': return computerAct(args,P,config);
   case 'browser_agent_health': return {...await new EgoBridge().health(),nativeFallback:browserStatus(config),durableSessions:browserJobStatus(P,args)};
   case 'browser_agent': {
     if(args.workflow||args.steps)return runBrowserJob(args,P);
