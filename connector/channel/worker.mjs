@@ -56,10 +56,12 @@ export default {
 
 export class CommanderChannel extends DurableObject {
   constructor(ctx,env){
-    super(ctx,env);this.waiters=new Map();
-    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, job TEXT NOT NULL, response TEXT, created INTEGER NOT NULL)');
-    ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS pending_jobs ON jobs(created) WHERE response IS NULL');
-    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS auth_records (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    super(ctx,env);this.waiters=new Map();this.memory=new Map();
+    this.db(sql=>{
+      sql.exec('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, job TEXT NOT NULL, response TEXT, created INTEGER NOT NULL)');
+      sql.exec('CREATE INDEX IF NOT EXISTS pending_jobs ON jobs(created) WHERE response IS NULL');
+      sql.exec('CREATE TABLE IF NOT EXISTS auth_records (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    });
     this.authStore={
       get:async key=>{const row=ctx.storage.sql.exec('SELECT value FROM auth_records WHERE key=?',key).toArray()[0];return row?JSON.parse(row.value):null;},
       setJSON:async(key,value,options={})=>{
@@ -68,6 +70,16 @@ export class CommanderChannel extends DurableObject {
       }
     };
   }
+  /**
+   * The database of the free plan refuses for the rest of the day after so many rows, and when it is full. The relay then goes on from
+   * memory. That is safe: the journal on the computer, not this database, keeps an action from running twice.
+   */
+  db(work,refused){
+    if(Date.now()<(this.pausedUntil??0))return refused;
+    try{return work(this.ctx.storage.sql);}
+    catch(e){this.paused=/exceed|limit/i.test(e?.message)?'daily-limit':/full/i.test(e?.message)?'full':'refused';this.pausedUntil=Date.now()+60000;return refused;}
+  }
+  get storage(){return Date.now()<(this.pausedUntil??0)?this.paused:'ok';}
   /**
    * Asks the owner on their computer whether a program may connect. One question at a time; it is over after a minute.
    * After a no nobody can ask for ten minutes, so a stranger cannot tire the owner out.
@@ -85,22 +97,42 @@ export class CommanderChannel extends DurableObject {
   }
   approval(id){const q=this.question;if(!q||q.id!==id)return {state:'unknown'};return {state:q.state==='waiting'&&Date.now()-q.at>65000?'unanswered':q.state};}
   // On the disk, because this object can be put away between two questions, and a no has to last.
-  get question(){const row=this.ctx.storage.sql.exec("SELECT value FROM auth_records WHERE key='question'").toArray()[0];return row?JSON.parse(row.value):null;}
-  set question(q){this.ctx.storage.sql.exec("INSERT INTO auth_records(key,value) VALUES('question',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(q));}
+  record(key){const row=this.db(sql=>sql.exec('SELECT value FROM auth_records WHERE key=?',key).toArray()[0]);return row?JSON.parse(row.value):null;}
+  setRecord(key,value){this.db(sql=>sql.exec('INSERT INTO auth_records(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,JSON.stringify(value)));}
+  get question(){return this.asked===undefined?this.record('question'):this.asked;}
+  set question(q){this.asked=q;this.setRecord('question',q);}
   /** The tools of the installed Commander, as the Mac reported them last. */
-  get catalog(){if(!this.live){const row=this.ctx.storage.sql.exec("SELECT value FROM auth_records WHERE key='catalog'").toArray()[0];this.live=row?JSON.parse(row.value):shipped;this.tools=new Map(this.live.tools.map(t=>[t.name,t]));}return this.live;}
+  get catalog(){return this.live??(this.catalog=this.record('catalog')??shipped);}
+  set catalog(c){this.live=c;this.tools=new Map(c.tools.map(t=>[t.name,t]));}
   tool(name){this.catalog;return this.tools.get(name);}
-  /** Replies of finished reads have a random ID and protect nothing. Actions keep their record, so they never run twice. */
+  /** Once a day, because this looks at every record, and the free plan counts each one. Actions keep their record. */
   forgetOldReads(){
-    const now=Date.now();if(now-(this.swept??0)<3600000)return;this.swept=now;
-    try{this.ctx.storage.sql.exec("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE response IS NOT NULL AND created<? AND json_extract(job,'$.mutating')=0 LIMIT 5000)",now-86400000);}catch{/* the next hour tries again */}
+    const now=Date.now();if(now-(this.swept??=this.record('swept')??0)<86400000)return;
+    this.swept=now;this.setRecord('swept',now);
+    this.db(sql=>sql.exec("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE response IS NOT NULL AND created<? AND json_extract(job,'$.mutating')=0 LIMIT 5000)",now-86400000));
   }
-  row(id){return this.ctx.storage.sql.exec('SELECT * FROM jobs WHERE id=?',id).toArray()[0];}
+  row(id){return this.memory.get(id)??this.db(sql=>sql.exec('SELECT * FROM jobs WHERE id=?',id).toArray()[0]);}
+  store({id,fingerprint,job,created}){return this.db(sql=>{sql.exec('INSERT INTO jobs(id,fingerprint,job,created) VALUES(?,?,?,?)',id,fingerprint,job,created);return true;},false);}
+  /** An action goes on the disk before it leaves. A read may run again, so it stays in memory, unless its reply takes long. */
+  admit(b){
+    const row={id:b.id,fingerprint:b.fingerprint,job:JSON.stringify(b),response:null,created:Date.now()};
+    if(b.mutating&&this.store(row))return;
+    const done=[...this.memory.values()].filter(r=>r.response);for(const r of done.slice(0,Math.max(0,done.length-50)))this.memory.delete(r.id);
+    this.memory.set(b.id,row);
+  }
+  finish(row,response){
+    if(row.response)return;
+    row.response=JSON.stringify(response);
+    if(this.memory.has(row.id)||!this.db(sql=>{sql.exec('UPDATE jobs SET response=? WHERE id=? AND response IS NULL',row.response,row.id);return true;},false))this.memory.set(row.id,row);
+  }
   agent(){return this.ctx.getWebSockets('agent').find(ws=>{const a=ws.deserializeAttachment();return a?.ready&&Date.now()-a.seen<150000;});}
   receipt(id){
     const row=this.row(id);if(row?.response)return JSON.parse(row.response);
-    return result({state:row?'queued':'unknown',operationId:id,callId:row?JSON.parse(row.job).args.callId??null:null,retrySafe:false});
+    // Without its database the relay cannot say that there was nothing.
+    if(!row&&this.storage!=='ok')return result({state:'uncertain',code:'RELAY_RECORDS_PAUSED',operationId:id,callId:null,retrySafe:false,message:'Send the same call again with the same callId. The computer then gives the original reply, and nothing runs twice.'},true);
+    return result({state:row?'queued':'unknown',operationId:id,callId:row?JSON.parse(row.job).args?.callId??null:null,retrySafe:false});
   }
+  async synced(){try{await this.ctx.storage.sync();}catch{/* the database refuses; what is in memory goes on */}}
   notify(id,response){for(const resolve of this.waiters.get(id)??[])resolve(response);this.waiters.delete(id);}
   async dispatch(){
     const ws=this.agent();if(!ws)return;
@@ -113,14 +145,11 @@ export class CommanderChannel extends DurableObject {
     const reservedReads=cap>=8?Math.min(4,Math.floor(cap/4)):0;
     const maxMutating=cap-reservedReads;
     let inflightMutating=0;
-    if(reservedReads>0&&a.inflight.length){
-      const inPlaceholders=a.inflight.map(()=>'?').join(',');
-      const activeRows=this.ctx.storage.sql.exec('SELECT job FROM jobs WHERE id IN ('+inPlaceholders+')',...a.inflight).toArray();
-      for(const r of activeRows){if(JSON.parse(r.job).mutating)inflightMutating++;}
-    }
+    if(reservedReads>0)for(const id of a.inflight){const row=this.row(id);if(row&&JSON.parse(row.job).mutating)inflightMutating++;}
     const exclusion=a.inflight.length?' AND id NOT IN ('+a.inflight.map(()=>'?').join(',')+')':'';
     const fetchLimit=Math.min(slots+16,40);
-    const rows=this.ctx.storage.sql.exec('SELECT id,job FROM jobs WHERE response IS NULL'+exclusion+' ORDER BY created LIMIT ?',...a.inflight,fetchLimit).toArray();
+    const stored=this.db(sql=>sql.exec('SELECT id,job,created FROM jobs WHERE response IS NULL'+exclusion+' ORDER BY created LIMIT ?',...a.inflight,fetchLimit).toArray(),[]).filter(r=>!this.memory.has(r.id));
+    const rows=[...stored,...[...this.memory.values()].filter(r=>!r.response&&!a.inflight.includes(r.id))].sort((x,y)=>x.created-y.created).slice(0,fetchLimit);
     if(!rows.length)return;
     const reads=[],writes=[];
     for(const row of rows){
@@ -164,7 +193,7 @@ export class CommanderChannel extends DurableObject {
   }
   async fetch(req){
     const path=new URL(req.url).pathname;
-    if(path==='/health')return json({service:'navish-commander-channel',version:this.catalog.version,tools:this.catalog.tools.length,connector:build});
+    if(path==='/health')return json({service:'navish-commander-channel',version:this.catalog.version,tools:this.catalog.tools.length,storage:this.storage,connector:build});
     if(PUBLIC_PATHS.has(path))return this.getPublicHandler()(req);
     if(path==='/agent'){
       for(const old of this.ctx.getWebSockets('agent')){const a=old.deserializeAttachment();old.serializeAttachment({...a,ready:false});old.close(1000,'Reconnected');}
@@ -174,7 +203,7 @@ export class CommanderChannel extends DurableObject {
     }
     try{
       const b=await body(req);
-      if(path==='/status')return json({online:!!this.agent(),pending:this.ctx.storage.sql.exec('SELECT count(*) AS n FROM jobs WHERE response IS NULL').one().n,connector:build});
+      if(path==='/status')return json({online:!!this.agent(),pending:this.db(sql=>sql.exec('SELECT count(*) AS n FROM jobs WHERE response IS NULL').one().n,0)+[...this.memory.values()].filter(r=>!r.response).length,storage:this.storage,connector:build});
       if(path==='/catalog')return json(this.catalog);
       if(path==='/approve')return json(this.ask(b));
       if(path==='/approval')return json(this.approval(b.id));
@@ -192,9 +221,9 @@ export class CommanderChannel extends DurableObject {
         if(!this.agent())return json(result({state:'blocked',code:'MAC_AGENT_OFFLINE',dispatched:false,retrySafe:false},true));
         if(b.expiresAt<Date.now()||b.expiresAt>Date.now()+660000||b.createdAt>Date.now()+60000)return json({error:'INVALID_EXPIRY'},400);
         this.forgetOldReads();
-        this.ctx.storage.sql.exec('INSERT INTO jobs(id,fingerprint,job,created) VALUES(?,?,?,?)',b.id,b.fingerprint,JSON.stringify(b),Date.now());
+        this.admit(b);
       }
-      await this.ctx.storage.sync();
+      if(mutating)await this.synced();
       let timer,resolve;
       const pending=new Promise(r=>resolve=r);
       const releaseWait=()=>resolve();
@@ -202,11 +231,14 @@ export class CommanderChannel extends DurableObject {
       req.signal.addEventListener('abort',releaseWait,{once:true});
       try{
         // Check again after the storage await: an earlier execution can finish.
-        row=this.row(b.id);if(row.response)return json(JSON.parse(row.response));
+        row=this.row(b.id);if(row?.response)return json(JSON.parse(row.response));
         await this.dispatch();
         if(req.signal.aborted)releaseWait();
         timer=setTimeout(releaseWait,25000);
-        return json((await pending)??this.receipt(b.id));
+        const reply=await pending;if(reply)return json(reply);
+        // It takes longer. The caller asks again later, and this object may be put away until then.
+        row=this.memory.get(b.id);if(row&&!row.response&&this.store(row))this.memory.delete(b.id);
+        return json(this.receipt(b.id));
       }finally{
         clearTimeout(timer);req.signal.removeEventListener('abort',releaseWait);
         set.delete(resolve);if(!set.size&&this.waiters.get(b.id)===set)this.waiters.delete(b.id);
@@ -228,14 +260,15 @@ export class CommanderChannel extends DurableObject {
       if(b.type==='ping'){ws.send(JSON.stringify({type:'pong'}));await this.dispatch();return;}
       if(b.type==='approval'){const q=this.question;if(q&&q.id===b.id&&q.state==='waiting'&&Date.now()-q.at<75000)this.question={...q,state:b.answer==='allowed'?'allowed':b.answer==='denied'?'denied':'unanswered',done:Date.now()};return;}
       if(b.type==='catalog'){
-        const c=checkedCatalog(b.catalog);await this.authStore.setJSON('catalog',c);this.live=null;ws.send(JSON.stringify({type:'catalog',version:c.version,tools:c.tools.length}));return;
+        const c=checkedCatalog(b.catalog);this.catalog=c;this.setRecord('catalog',c);ws.send(JSON.stringify({type:'catalog',version:c.version,tools:c.tools.length}));return;
       }
       if(b.type!=='result'||!ID.test(b.id??''))throw Error('INVALID_MESSAGE');
-      const row=this.row(b.id);
-      if(!row||row.fingerprint!==b.fingerprint||!Array.isArray(b.response?.content))throw Error('INVALID_RESULT');
-      if(!row.response)this.ctx.storage.sql.exec('UPDATE jobs SET response=? WHERE id=? AND response IS NULL',JSON.stringify(b.response),b.id);
-      await this.ctx.storage.sync();
-      const response=JSON.parse(this.row(b.id).response);
+      // A record that was only in memory can be gone by now. The reply is still good for the next question.
+      const row=this.row(b.id)??{id:b.id,fingerprint:b.fingerprint,job:'{}',response:null,created:Date.now()};
+      if(row.fingerprint!==b.fingerprint||!Array.isArray(b.response?.content))throw Error('INVALID_RESULT');
+      if(!row.response&&row.job==='{}')this.memory.set(b.id,row);
+      this.finish(row,b.response);await this.synced();
+      const response=JSON.parse(row.response);
       this.notify(b.id,response);
       const latest=ws.deserializeAttachment();latest.inflight=latest.inflight.filter(id=>id!==b.id);ws.serializeAttachment(latest);
       ws.send(JSON.stringify({type:'ack',id:b.id}));await this.dispatch();

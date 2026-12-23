@@ -6,6 +6,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {askOwner} from './ask-owner.mjs';
 import {executeJournaledJob,compactJournal} from './journal.mjs';
+import {toolResult} from './queue.mjs';
 import {runChannelAgent,DEFAULT_CHANNEL_MAX_INFLIGHT,MAX_CHANNEL_INFLIGHT_LIMIT} from './channel-agent.mjs';
 import {boundResultEnvelope} from './result-envelope.mjs';
 import {presentResponse} from '../runtime/app/src/present.mjs';
@@ -116,7 +117,7 @@ async function scheduleLocalCall(mutating,fn){
 
 const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope(result,262144,presentResponse)))=>{
   const tool=TOOLS.get(job.name);
-  if(!tool)throw Error('UNKNOWN_JOB_TOOL');
+  if(!tool)return upload({id:job.id,fingerprint:job.fingerprint,response:toolResult({state:'failed',code:'UNKNOWN_TOOL',dispatched:false,retrySafe:false,operationId:job.id},true)});
   const mutating=tool.annotations?.readOnlyHint!==true;
   // Recovery semantics come from the installed catalog, never a relay flag.
   return executeJournaledJob({job:{...job,mutating},stateDir:config.stateDir,

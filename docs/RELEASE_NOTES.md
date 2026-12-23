@@ -1,5 +1,9 @@
 # Runtime 1.10.0-rc.2 / personal connector 0.8.1 candidate
 
+- **The relay stopped for all hosted clients on 23 December, a fault of 1.7.0.** Its clean-up of old replies looked at the whole table after every quiet moment of ten seconds. With 20,000 records that is 20,000 rows for one call, and Cloudflare's free plan allows 5 million a day. The clean-up now runs once a day, and reads are no longer written to the database at all.
+- When the database of the relay refuses, for a daily limit or because it is full, the relay goes on from memory. The journal on the computer keeps every action from running twice, as before. `/health` shows `storage`.
+- A call ID that is used again for something else, or a tool that the computer does not have, is now refused by the computer with an answer. Before, it cut the connection, and the relay sent the same call again.
+- Only one agent can take up a run that was interrupted. `lookOnly` pages are judged again before each action, also when a click has led to another page.
 - A picture of a hidden page could take 15 seconds or fail: the browser often does not answer the first request after a change. A request without an answer is given up after 0.7 seconds, and the next one is answered at once.
 - ego lite allows eight pages in one space, and many records at once ran into that. Pages of a finished run now close, new ones open one after another, and if there are many, the one unused for longest gives way.
 - Measured on a website: a booking with seven actions took 21.4 s with pictures and 3.8 s with one look and one call; the same booking for 60 records took 19.9 s in six pages, all right.

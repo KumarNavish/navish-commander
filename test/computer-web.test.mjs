@@ -1,4 +1,4 @@
-import net from 'node:net';
+import net from 'node:net';import {execFile} from 'node:child_process';
 /** Computer use inside web pages, with a real Chrome that has an empty profile. Without a Chrome on this computer only the small parts are tested. */
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {setTimeout as sleep} from 'node:timers/promises';
 import {findChrome,startChrome} from './fixtures/chrome.mjs';import {startApp} from './fixtures/web-app.mjs';
@@ -94,6 +94,7 @@ test('limits of the owner hold for pages, and an agent never answers the permiss
     for(const who of ['claude.ai']){const r=await at(who,'click Allow once');assert.equal(r.head.code,'OWNERS_ANSWER');}ok(await at('example.org','click Allow once'));
     fs.writeFileSync(policy,JSON.stringify({ask:'chat',hideSecrets:true,block:['bank.example'],lookOnly:['read.example']}));
     await assert.rejects(at('bank.example','click Send'),e=>e.code==='APP_BLOCKED');await assert.rejects(at('read.example','click Send'),e=>e.code==='APP_LOOK_ONLY');
+    const led=await act({app:`http://example.org:${port}/approve`,steps:[{do:'click',on:'To the read only page'},{do:'read',on:'The agent wants'},{do:'click',on:'Deny'}]},l.P);assert.equal(led.head.code,'APP_LOOK_ONLY','a click led there: '+JSON.stringify(led));assert.equal(led.head.steps,'2/3','reading is fine');assert.ok(!(await l.log()).includes('denied'));
     assert.equal((await at('example.org','click Send')).head.state,'needs_approval');ok(await at('example.org',[{do:'click',on:'Send',approved:true}]));
     assert.equal((await l.at('/form','Password = x')).head.code,'PASSWORD_FIELD');fs.rmSync(policy);
     const p=ok(await l.at('/form','Password = secret-1'));assert.doesNotMatch(p.text,/secret-1/);assert.doesNotMatch((await l.look({app:'web'})).text,/secret-1/);
@@ -114,6 +115,12 @@ test('records run in several pages at once; after a crash nothing is done twice'
     let dir;for(let k=0;k<300;k++){dir=fs.readdirSync(path.join(l.root,'computer-runs')).map(d=>path.join(l.root,'computer-runs',d)).sort((a,b)=>fs.statSync(b).birthtimeMs-fs.statSync(a).birthtimeMs)[0];if(l.app.saved.length>=6)break;await sleep(10);}
     process.kill(JSON.parse(fs.readFileSync(path.join(dir,'worker.json'),'utf8')).pid,'SIGKILL');const cut=await p;assert.equal(cut.head.state,'interrupted',JSON.stringify(cut.head));
     r=await act({run:path.basename(dir),resume:true},l.P);assert.equal(r.head.state,'done',JSON.stringify(r));assert.ok(r.head.notOk>=1&&r.head.notOk<=4);assert.equal(r.head.ok+r.head.notOk,24);assert.ok([...count().values()].every(n=>n===1),'nothing twice');assert.ok(count().size>=r.head.ok);
+    // Six agents take the same interrupted run up at the same moment, each in a process of its own.
+    l.app.saved.length=0;const q=l.at('/form',steps,{each,parallel:2,callId:'web-3',timeout_ms:30000});q.catch(()=>{});let dir3;for(let k=0;k<400;k++){dir3=fs.readdirSync(path.join(l.root,'computer-runs')).map(d=>path.join(l.root,'computer-runs',d)).sort((a,b)=>fs.statSync(b).birthtimeMs-fs.statSync(a).birthtimeMs)[0];if(l.app.saved.length>=4)break;await sleep(10);}
+    process.kill(JSON.parse(fs.readFileSync(path.join(dir3,'worker.json'),'utf8')).pid,'SIGKILL');assert.equal((await q).head.state,'interrupted');
+    const code=`const {act}=await import(${JSON.stringify(new URL('../runtime/app/src/computer.mjs',import.meta.url).href)});const at=Number(process.argv[1]);await new Promise(ok=>setTimeout(ok,at-Date.now()));const r=await act({run:${JSON.stringify(path.basename(dir3))},resume:true,timeout_ms:20000},${JSON.stringify(l.P)});console.log(JSON.stringify(r.head));process.exit()`;
+    const start=String(Date.now()+1500),heads=await Promise.all(Array.from({length:6},()=>new Promise(ok=>execFile(process.execPath,['--no-warnings','--input-type=module','-e',code,start],(e,out,err)=>ok(out||String(e)+err)))));
+    for(const h of heads)assert.match(h,/"state":"done"/);assert.ok([...count().values()].every(n=>n===1),'one worker only: '+JSON.stringify([...count()].filter(([,n])=>n>1)));
     await assert.rejects(act({app:'Notes',steps,each,parallel:2},l.P),e=>e.code==='BAD_REQUEST');
   }finally{await l.end();}
 });

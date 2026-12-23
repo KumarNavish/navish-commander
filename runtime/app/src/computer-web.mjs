@@ -18,6 +18,7 @@ export async function connect(P){
   for(const end=Date.now()+15000;Date.now()<end;){try{const s=await dial(socket);c.stdin.destroy?.();return s;}catch{if(ended){await sleep(150);try{return await dial(socket);}catch{throw fail('HELPER_NOT_RUNNING','ego lite did not start the web helper: '+fs.readFileSync(log,'utf8').trim().slice(-300));}}await sleep(15);}}
   throw fail('HELPER_NOT_RUNNING','ego lite did not start the web helper in time');
 }
+const ACTS=new Set(['press','set','hold','slide','check','choose','drop','mouse','file','text','key']);
 const letters=s=>String(s).replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
 /** The owner's own limits in computer.json hold for pages too. */
 const rules=P=>{let j={};try{j=JSON.parse(fs.readFileSync(helperPaths(P).policy,'utf8'));}catch{/* no limits */}const low=l=>(l??[]).map(x=>String(x).toLowerCase());return {ask:j.ask,secrets:!!j.hideSecrets,block:low(j.block),look:low(j.lookOnly),words:low(j.blockWords).map(letters).filter(Boolean)};};
@@ -26,6 +27,8 @@ export class WebRun extends Run{
   async start(P){
     this.web=true;this.P=P;this.rules=rules(P);this.mode=this.rules.ask;this.notes=[];
     // Stop in the menu bar of the Mac helper holds here as well.
+    // A click can lead to a page that is read only for agents. So the page of the last look is judged before each action, and not only at the beginning.
+    const ask=this.h.ask.bind(this.h);this.h.ask=async(op,a={})=>{if(ACTS.has(op)&&a.action!=='show'){if((op==='key'||op==='text')&&this.rules.look.length)await this.see();this.allowed(true);}return ask(op,a);};
     this.sign=await dial(helperPaths(P).socket).then(s=>{s.on('error',()=>{});let rest='',wait=[];s.setEncoding('utf8');s.on('data',d=>{rest+=d;let i;while((i=rest.indexOf('\n'))>=0){const m=JSON.parse(rest.slice(0,i));rest=rest.slice(i+1);wait.shift()?.(m);}});s.on('close',()=>{for(const w of wait)w({ok:true});wait=[];this.sign=null;});
       return {ask:()=>new Promise(ok=>{wait.push(ok);s.write('{"op":"begin","id":1}\n');}),close:()=>s.destroy()};}).catch(()=>null);
     await this.stopped();

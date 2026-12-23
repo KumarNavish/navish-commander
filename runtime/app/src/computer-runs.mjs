@@ -4,7 +4,7 @@
  * how it ended. After a crash the record in progress is reported as uncertain and is never done again by itself.
  */
 import crypto from 'node:crypto';import fs from 'node:fs';import path from 'node:path';import {spawn,spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';import {setTimeout as sleep} from 'node:timers/promises';
-import {prepareNodeRuntime} from './process.mjs';
+import {prepareNodeRuntime} from './process.mjs';import {withStateTransaction} from './state-lock.mjs';
 const fail=(code,message,extra={})=>Object.assign(new Error(message),{code,dispatched:false,...extra}),WORKER=fileURLToPath(new URL('./computer-worker.mjs',import.meta.url));
 export const runsDir=P=>path.join(P.stateRoot,'computer-runs');
 const json=(file,value)=>{const t=file+'.new-'+process.pid;fs.writeFileSync(t,JSON.stringify(value),{mode:0o600});fs.renameSync(t,file);},read=file=>JSON.parse(fs.readFileSync(file,'utf8'));
@@ -49,12 +49,13 @@ export async function follow(args,P){
   const dir=path.join(runsDir(P),args.run);if(!fs.existsSync(path.join(dir,'plan.json')))throw fail('NO_SUCH_RUN',`there is no run ${args.run}`);
   const plan=read(path.join(dir,'plan.json')),total=plan.each?.length??1,result=()=>{try{return read(path.join(dir,'result.json'));}catch{return null;}};
   if(args.stop)fs.writeFileSync(path.join(dir,'stop'),'');
-  if(args.resume&&!working(dir)&&result()?.state!=='done'){
-    // One agent only may take the run up again; the claim has the number of the attempt.
-    const j=journal(dir),n=fs.readdirSync(dir).filter(f=>f.startsWith('claim-')).length;try{fs.writeFileSync(path.join(dir,'claim-'+n),'',{flag:'wx'});}catch{throw fail('RUN_BUSY','another agent takes this run up again');}
+  // One agent only may take the run up again. Whether somebody works on it, what is open and who does it now is decided in one piece:
+  // the lock is shared by all processes and ends with its owner. Whoever comes second sees a worker and only follows.
+  if(args.resume)withStateTransaction(P,()=>{
+    if(working(dir)||result()?.state==='done')return;const j=journal(dir);
     for(const [k,at] of j.open)fs.appendFileSync(path.join(dir,'journal.jsonl'),JSON.stringify({uncertain:k,why:`interrupted ${at?`at step ${at.step} of ${at.of}, ${at.do}`:'before its first step'}; look whether it was done`})+'\n');
     for(const f of ['result.json','stop'])fs.rmSync(path.join(dir,f),{force:true});begin(dir);
-  }
+  });
   const end=started+Math.min(args.timeout_ms??18000,20000);let r;
   while(!(r=result())&&Date.now()<end){if(!working(dir)){await sleep(150);if(!(r=result()))break;}await sleep(120);}
   const j=journal(dir),state=r?.state??(working(dir)?'running':'interrupted'),count=s=>[...j.done.values()].filter(e=>e.state===s).length,ok=count('ok'),lines=[];

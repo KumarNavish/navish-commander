@@ -94,7 +94,11 @@ export async function executeJournaledJob({job,stateDir,call,upload,now=()=>Date
     (job.mutating&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(job.args?.callId??'')||job.id!==sha('mutation:'+job.args.callId))))throw Error('INVALID_JOB');
   const file=path.join(stateDir,job.id+'.json');
   let record=await loadRecord(stateDir,job.id);
-  if(record&&record.fingerprint!==job.fingerprint)throw Error('JOURNAL_CONFLICT');
+  // The relay normally notices this. Without an answer it would send the job again and again.
+  if(record&&record.fingerprint!==job.fingerprint){
+    const response=toolResult({state:'failed',code:'CALL_ID_CONFLICT',dispatched:false,retrySafe:false,operationId:job.id,callId:job.args.callId??null},true);
+    await upload({id:job.id,fingerprint:job.fingerprint,response});return response;
+  }
   if(!record?.response){
     let response;
     if(record?.state==='running'&&job.mutating){
