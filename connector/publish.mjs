@@ -20,6 +20,7 @@ async function live(origin){
 }
 if(!config.channelOrigin?.startsWith('https://'))throw Error('No hosted channel is configured');
 if(/not logged in|not authenticated/i.test((r=>r.stdout+r.stderr)(wrangler(['whoami'],true)))){
+  if(process.env.NAVISH_UPDATER){console.error('The Cloudflare sign-in has expired');process.exit(3);}
   console.log('Cloudflare sign-in has expired. Your browser opens now; choose Allow there.');
   if(wrangler(['login']).status!==0)throw Error('Cloudflare sign-in did not finish');
 }

@@ -1,3 +1,7 @@
+# Runtime 1.10.0-rc.3 / personal connector 0.8.2 candidate: an update repairs a broken relay
+
+- A relay that answers only with errors accepts no connector, so an update went back, although only its new code could repair the relay. Now an update publishes the hosted code first if the relay is broken. If that is not possible, the new version stays, because the old one could not connect either; `last-update.json` says why.
+
 # Runtime 1.10.0-rc.2 / personal connector 0.8.1 candidate
 
 - **The relay stopped for all hosted clients on 23 December, a fault of 1.7.0.** Its clean-up of old replies looked at the whole table after every quiet moment of ten seconds. With 20,000 records that is 20,000 rows for one call, and Cloudflare's free plan allows 5 million a day. The clean-up now runs once a day, and reads are no longer written to the database at all.

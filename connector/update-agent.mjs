@@ -60,13 +60,19 @@ export function installUpdates({node=process.execPath,PATH}){
   const same=fs.existsSync(file)&&fs.readFileSync(file,'utf8')===text,on=sh('launchctl',['print',domain+'/'+UPDATES]).status===0;if(same&&on)return;
   fs.writeFileSync(file,text,{mode:0o600});if(process.env.NAVISH_UPDATER)return;sh('launchctl',['bootout',domain+'/'+UPDATES]);sh('launchctl',['bootstrap',domain,file]);
 }
+/** 'ok', 'broken' when the relay itself answers with an error, or 'unreachable', for example because this computer is offline. */
+export async function relayState(origin,{tries=3,pause=1000}={}){
+  let state='unreachable';
+  for(let i=0;i<tries;i++){if(i)await sleep(pause);try{const r=await fetch(origin+'/health',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(r.ok)return 'ok';if(r.status>=500)state='broken';}catch{}}
+  return state;
+}
 /** The agent logs channel-ready only after the relay has accepted it. */
-async function connected(log,from,ms){
+async function connected(log,from,ms,word='"channel-ready"'){
   for(const end=Date.now()+ms;Date.now()<end;await sleep(250)){
     let size=0;try{size=fs.statSync(log).size;}catch{continue;}
     const start=size<from?0:from,fd=fs.openSync(log,'r'),b=Buffer.alloc(size-start);
     try{fs.readSync(fd,b,0,b.length,start);}finally{fs.closeSync(fd);}
-    if(b.includes('"channel-ready"'))return true;
+    if(b.includes(word))return true;
   }
   return false;
 }
@@ -79,12 +85,15 @@ async function changeOver(planFile){
   const size=()=>{try{return fs.statSync(log).size;}catch{return 0;}};
   let from=size(),t=Date.now();
   put(JSON.stringify({...JSON.parse(old.config),server:path.join(plan.release,'src/server.mjs')},null,2),plan.plist);
-  let ok=await restart(domain)&&await connected(log,from,wait),state=ok?'updated':'rolled-back';
+  let ok=await restart(domain)&&await connected(log,from,wait),relay;
+  // When the relay is down, the old version could not connect either. The new one stays if it works on this computer, and connects later.
+  if(!ok&&plan.channelOrigin&&(relay=await relayState(plan.channelOrigin))!=='ok')ok=await connected(log,from,1000,'"local-server-ready"');
+  let state=ok?'updated':'rolled-back';
   if(ok){
     const link=path.join(base,'current'),tmp=link+'.new';fs.rmSync(tmp,{force:true});fs.symlinkSync(plan.release,tmp);fs.renameSync(tmp,link);
     fs.writeFileSync(path.join(base,'installation.json'),JSON.stringify({installedAt:new Date().toISOString(),...plan.manifest,previousRelease:plan.previousRelease},null,2),{mode:0o600});
   }else if(old.plist){from=size();put(old.config,old.plist);if(!(await restart(domain)&&await connected(log,from,wait)))state='rolled-back-but-not-connected';}
-  fs.writeFileSync(path.join(base,'last-update.json'),JSON.stringify({state,at:new Date().toISOString(),seconds:Math.round((Date.now()-t)/100)/10,release:plan.release,previousRelease:plan.previousRelease},null,2),{mode:0o600});
+  fs.writeFileSync(path.join(base,'last-update.json'),JSON.stringify({state,...(relay?{relay}:{}),...(plan.hosted?{hosted:plan.hosted}:{}),at:new Date().toISOString(),seconds:Math.round((Date.now()-t)/100)/10,release:plan.release,previousRelease:plan.previousRelease},null,2),{mode:0o600});
   if(ok&&plan.root)try{
     // Which commit is installed, also when somebody ran this by hand. The automatic update starts from there.
     const file=path.join(base,'auto-update.json'),commit=sh('git',['-C',plan.root,'rev-parse','HEAD']);let was={};try{was=JSON.parse(fs.readFileSync(file,'utf8'));}catch{}
@@ -116,6 +125,8 @@ async function main(){
     input:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'probe',version:'1'}}})+'\n'});
   fs.rmSync(probeDir,{recursive:true,force:true});
   if(!/"serverInfo"/.test(probe.stdout))throw Error('The new server does not start: '+String(probe.stderr).slice(-500));
+  // A relay that is broken accepts no connector, neither the old nor the new one. Only its new code can repair it, so that goes first.
+  const hosted=config.channelOrigin&&await relayState(config.channelOrigin)==='broken'?(await import('./auto-update.mjs')).publishHosted(root,configPath):undefined;
   const current=sh('plutil',['-extract','EnvironmentVariables.PATH','raw','-o','-',plistPath]);
   const PATH=cleanPath(current.status===0?current.stdout.trim():process.env.PATH);
   let previousRelease=null;try{previousRelease=JSON.parse(fs.readFileSync(path.join(base,'installation.json'))).release;}catch{}
@@ -124,7 +135,7 @@ async function main(){
   if(!process.env.NAVISH_CONNECTOR_LABEL)try{const m=await import('../runtime/app/src/computer.mjs'),c=await import('../runtime/app/src/config.mjs');m.installHelper(c.ensureBase(c.paths()),{host:path.join(base,'current/runtime/app/src/computer-host.mjs'),agents});computer=m.LABEL;}catch(e){computerProblem=e.message;}
   const job=label+'.update',planFile=path.join(base,'update-plan.json'),jobPlist=path.join(base,'update.plist');
   const own=!process.env.NAVISH_CONNECTOR_LABEL,active=own?path.join((await import('../runtime/app/src/config.mjs')).paths().stateRoot,'active-calls'):undefined;
-  fs.writeFileSync(planFile,JSON.stringify({job,computer,active,...(own?{root,PATH}:{}),release,previousRelease,configPath,stateDir:config.stateDir,plist:agentPlist({node:process.execPath,release,configPath,stateDir:config.stateDir,PATH}),
+  fs.writeFileSync(planFile,JSON.stringify({job,computer,active,channelOrigin:config.channelOrigin,hosted,...(own?{root,PATH}:{}),release,previousRelease,configPath,stateDir:config.stateDir,plist:agentPlist({node:process.execPath,release,configPath,stateDir:config.stateDir,PATH}),
     manifest:{sourceSha256,connectorSourceSha256:connectorDigest(),release,configPath,agentPath:plistPath}}),{mode:0o600});
   fs.writeFileSync(jobPlist,`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${job}</string><key>ProgramArguments</key><array>${[process.execPath,path.join(release,'connector/update-agent.mjs'),'--change-over',planFile].map(v=>'<string>'+xml(v)+'</string>').join('')}</array><key>RunAtLoad</key><true/><key>EnvironmentVariables</key><dict>${strings({HOME:home,PATH})}</dict><key>StandardErrorPath</key><string>${xml(path.join(base,'update.log'))}</string></dict></plist>`,{mode:0o600});
   const domain='gui/'+process.getuid();sh('launchctl',['bootout',domain+'/'+job]);
