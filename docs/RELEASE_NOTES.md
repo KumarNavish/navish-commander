@@ -1,6 +1,6 @@
 # Runtime 1.10.0-rc.2 / personal connector 0.8.1 candidate
 
-- A picture of a hidden page could take 15 seconds or fail: the browser often does not answer the first request after a change. The request is repeated after a quarter of a second and the first answer counts.
+- A picture of a hidden page could take 15 seconds or fail: the browser often does not answer the first request after a change. A request without an answer is given up after 0.7 seconds, and the next one is answered at once.
 - A search pattern from an agent runs apart and for one second at most. Before, a pattern such as `(a+)+$` could stop Commander for everybody.
 - Without ripgrep, a search with a folder pattern such as `src/**/*.mjs` found nothing. Both scanners now read patterns in the same way.
 - After a publishing, a quiet connection to the relay starts again by itself, so that both sides know what is new.

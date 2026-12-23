@@ -127,10 +127,9 @@ export class Tab{
   async file({ref,told,files}){const {objectId}=await this.evaluate(`__nc("element",${JSON.stringify({ref,told})})`,{returnByValue:false});this.acted=Date.now();await this.raw.cdp('DOM.setFileInputFiles',{files,objectId});return this.call('read',{ref});}
   async shot({maxWidth=1200}){
     const m=(await this.evaluate('[innerWidth,innerHeight,devicePixelRatio]')).value,clip={x:0,y:0,width:m[0],height:m[1],scale:Math.min(1,maxWidth/m[0])/m[2]};
-    // On a hidden page the first picture after a change often never comes, and a second request brings it at once. A picture changes nothing, so
-    // the question is asked again after a short while, and the first answer counts.
-    let done=false;const ask=async ms=>{if(ms)await sleep(ms);if(done)throw Error('not needed');const r=await this.raw.cdp('Page.captureScreenshot',{format:'jpeg',quality:70,clip},{timeout:6000});done=true;return r;};
-    try{return {jpeg:(await Promise.any([0,250,700,2000].map(ask))).data};}catch(e){throw fail('NO_PICTURE','the browser gave no picture: '+(e.errors?.at(-1)?.message??e.message));}}
+    // On a hidden page the first picture after a change often never comes. Once that request is given up, the next one is answered at once.
+    // A picture changes nothing, so it can be asked for again.
+    for(let k=0;;k++)try{return {jpeg:(await this.raw.cdp('Page.captureScreenshot',{format:'jpeg',quality:70,clip},{timeout:[700,1500,3000,6000][k]})).data};}catch(e){if(k>2||!/timed? ?out/i.test(e.message))throw fail('NO_PICTURE','the browser gave no picture: '+e.message);}}
 }
 
 /** All pages of all agents. */
