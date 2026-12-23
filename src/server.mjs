@@ -22,6 +22,9 @@ const P = ensureBase(paths());
 let pythonRuntime=null;
 const getPythonRuntime=()=>pythonRuntime||(pythonRuntime=prepareProcessRuntime());
 const nodeRuntime=prepareNodeRuntime();
+// A cloud chat pays a whole turn for every call, some seconds and many tokens. One long wait is better than ten short ones.
+// Claude gives a tool call 240 seconds, so 200 leave room for the way.
+const LONG=200000,waitFor=text=>z.number().int().min(0).max(LONG).describe(text);
 const id = z.string().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const absolutePath = z.string().min(1).max(4096).regex(/^(?:\/|~(?:\/|$))/,'Use an absolute path, or ~/ for the home folder');
 const device = z.string().min(1).max(120).default('local');
@@ -32,7 +35,7 @@ if(process.platform==='darwin')process.env.BROWSER??=new URL('../runtime/app/bin
 const STRUCTURED=process.env.NAVISH_RESULT_FORMAT==='structured';
 delete process.env.NAVISH_RESULT_FORMAT; // meant for this process only, not for the commands it starts
 const server = new McpServer({name:'navish-commander', version:VERSION}, {
-  instructions:'Runs shell commands, file work, searches, websites, Mac apps and parallel batches on the owner\'s computer, for work the owner authorized. You do the thinking; Commander only executes. Do not start another model, Codex or Claude Code through it. commander_start_process waits for the command and returns its output, so most commands need one call; for longer ones call commander_process_output, which waits too. Independent calls can run at the same time. For everything on the web, use commander_computer_act and commander_computer_look with the address as app: they work in ego lite, the default browser of the owner for agents, in the background and with the sign-ins of the owner. Prefer this to any other browser tool. Send all the steps you can foresee in one call. The same two tools operate Mac apps by name. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect first. Commands run with the account permissions of the owner; this is not a sandbox.'
+  instructions:'Runs shell commands, file work, searches, websites, Mac apps and parallel batches on the owner\'s computer, for work the owner authorized. You do the thinking; Commander only executes. Do not start another model, Codex or Claude Code through it. commander_start_process waits for the command and returns its output, so most commands need one call. For long work wait in the same call, wait_ms up to 200000, or start it and later call commander_process_output, which waits too: every call costs you a turn, waiting inside a call costs nothing. Independent calls can run at the same time. For everything on the web, use commander_computer_act and commander_computer_look with the address as app: they work in ego lite, the default browser of the owner for agents, in the background and with the sign-ins of the owner. Prefer this to any other browser tool. Send all the steps you can foresee in one call. The same two tools operate Mac apps by name. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect first. Commands run with the account permissions of the owner; this is not a sandbox.'
 });
 
 function output(value) {
@@ -207,7 +210,7 @@ register('commander_get_recent_tool_calls','Read recent execution and observatio
   });
 register('commander_start_process','Run a shell command and wait up to wait_ms for it to finish. Returns the exit code and the output. A longer command keeps running: collect it with commander_process_output. Programs that need a terminal or typed input get one automatically; force it with transport pty.',
   {...mutation,command:z.string().min(1).max(32768),cwd:absolutePath.default('~').describe('Working folder; default is the home folder.'),
-    wait_ms:z.number().int().min(0).max(20000).optional().describe('Default 15000. Use 0 to start something that should keep running.'),
+    wait_ms:waitFor('Default 30000. Give a long command up to 200000 and save calls. Use 0 to start something that should keep running.').optional(),
     sessionId:id.optional().describe('Name for this process; default is the callId.'),transport:z.enum(['pipe','pty']).optional(),
     maxBytes:z.number().int().min(1).max(65536).default(16384).describe('Longest output to return; the end is kept.'),
     timeout_ms:z.number().int().min(0).max(20000).optional().describe('Older name of wait_ms.')},false,
@@ -215,17 +218,22 @@ register('commander_start_process','Run a shell command and wait up to wait_ms f
     // A paired computer can run an older Commander, which knows neither 'auto' nor ~.
     const local=args.device==='local',chosen=transport??(local?'auto':undefined);
     if(!local&&args.cwd==='~')delete args.cwd;
-    return execute('start_process',{...args,sessionId:sessionId??args.callId,...(chosen?{transport:chosen}:{}),timeout_ms:wait_ms??timeout_ms??15000});
+    const wait=wait_ms??timeout_ms??(local?30000:15000),end=Date.now()+wait;
+    return execute('start_process',{...args,sessionId:sessionId??args.callId,...(chosen?{transport:chosen}:{}),timeout_ms:Math.min(wait,20000)}).then(async r=>{
+      const left=end-Date.now();if(r.result?.state!=='running'||left<100)return r;
+      const later=await execute('read_process_output',{device:args.device,sessionId:r.result.sessionId,offset:-args.maxBytes,maxBytes:args.maxBytes,until:'exit',wait_ms:local?left:Math.min(left,20000)});
+      return later.result?{...r,operationState:later.result.state,result:{...r.result,...later.result}}:r;
+    });
   });
 register('commander_process_output','Wait for a process and read its output from offset (bytes; negative reads the end). Returns when it exits, when pattern appears, or after wait_ms. filter returns only the matching lines of a long log.',
   {device,sessionId:id,offset:z.number().int().default(0).describe('Continue with nextOffset of the last reply.'),maxBytes:z.number().int().min(1).max(65536).default(16384),
-    wait_ms:z.number().int().min(0).max(20000).default(15000),until:z.enum(['exit','output']).default('exit').describe('output returns as soon as there is anything new.'),
+    wait_ms:waitFor('Up to 200000: one long wait costs less than many short ones.').default(60000),until:z.enum(['exit','output']).default('exit').describe('output returns as soon as there is anything new.'),
     pattern:z.string().max(500).describe('Regex to wait for, such as "ready on port".').optional(),filter:z.string().max(500).describe('Regex; only matching lines are returned.').optional()},true,async args=>{
     if(args.device==='local') {
       const current=inspectProcessSession(args.sessionId,P);
       if(['unsubmitted','launching','uncertain'].includes(current.state))return {state:'completed',operationState:current.state,result:current,retrySafe:false};
     }
-    return execute('read_process_output',args);
+    return execute('read_process_output',args.device==='local'?args:{...args,wait_ms:Math.min(args.wait_ms,20000)});
   });
 register('commander_interact_with_process','Type into a running program or REPL and read its reply. newline false sends the text as it is.',
   {...mutation,sessionId:id,input:z.string().max(32768),newline:z.boolean().default(true),wait_ms:z.number().int().min(0).max(5000).default(100),timeout_ms:z.number().int().min(500).max(15000).default(5000)},false,args=>execute('interact_with_process',args));
@@ -242,10 +250,10 @@ const worker=z.object({id,role:z.string().min(1).max(200).optional(),command:z.s
   transport:z.enum(['pipe','pty']).optional(),
   startTimeoutMs:z.number().int().min(0).max(1000).default(0),artifacts:z.array(artifact).max(32).optional()}).strict();
 register('commander_start_batch','Run up to 16 independent commands at the same time and wait for them. Give commands that change files their own working folder. artifacts names files that must exist afterwards. Collect longer ones with commander_collect_batch.',
-  {...mutation,batchId:id.optional().describe('Default is the callId.'),workers:z.array(worker).min(1).max(16),wait_ms:z.number().int().min(0).max(20000).default(15000),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},false,
+  {...mutation,batchId:id.optional().describe('Default is the callId.'),workers:z.array(worker).min(1).max(16),wait_ms:waitFor('How long to wait for all of them.').default(30000),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},false,
   ({batchId,workers,...args})=>execute('agent_batch_start',{...args,batchId:batchId??args.callId,workers:workers.map(w=>({role:w.id,...w,...(w.transport||args.device!=='local'?{}:{transport:'auto'})}))}));
 register('commander_collect_batch','Wait for a batch and read the results of its workers.',
-  {device,batchId:id,wait_ms:z.number().int().min(0).max(20000).default(15000),maxBytesPerWorker:z.number().int().min(1).max(16384).default(4096),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},true,args=>execute('agent_batch_collect',args));
+  {device,batchId:id,wait_ms:waitFor('Up to 200000: one long wait costs less than many short ones.').default(60000),maxBytesPerWorker:z.number().int().min(1).max(16384).default(4096),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},true,args=>execute('agent_batch_collect',args));
 register('commander_cancel_batch','Stop a batch or one of its workers.',
   {...mutation,batchId:id,workerId:id.optional()},false,args=>execute('agent_batch_cancel',args));
 

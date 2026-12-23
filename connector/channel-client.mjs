@@ -17,28 +17,30 @@ export function createCatalog({origin,token,shipped,ms=15000,fetchImpl=fetch,now
 // The channel is the normal way. When the relay itself is broken (it answers with an error of its own), a call goes through the
 // standby queue instead, under the same operation ID: the journal on the computer runs an ID once, whichever way it comes.
 // A reply that is only missing says nothing about the relay, and never causes a second dispatch.
+export const PATIENCE_MS=205000;
 const BROKEN=/^CHANNEL_HTTP_(5\d\d|429)$/;
 export function createChannelClient({origin,token,catalog,legacyReceipt,standby,health={until:0},fetchImpl=fetch}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');
   const find=async name=>(typeof catalog==='function'?await catalog():catalog).tools.find(t=>t.name===name);
-  async function request(path,value) {
+  async function request(path,value,signal) {
     if(standby&&Date.now()<health.until)throw Error('CHANNEL_HTTP_503');
     const response=await fetchImpl(origin+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},
-      body:JSON.stringify(value),signal:AbortSignal.timeout(28000)});
+      body:JSON.stringify(value),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(28000)]):AbortSignal.timeout(28000)});
     if(!response.ok){if(BROKEN.test('CHANNEL_HTTP_'+response.status))health.until=Date.now()+15000;throw Error('CHANNEL_HTTP_'+response.status);}
     return response.json();
   }
   const state=r=>r.structuredContent?.state,uncertain=(id,callId,code,message)=>toolResult({state:'uncertain',operationId:id,callId:callId??null,code,retrySafe:false,...(message?{message}:{})},true);
   return {
-    async invoke(name,args) {
+    async invoke(name,args,signal) {
       const tool=await find(name);if(!tool)throw Error('UNKNOWN_TOOL');
       const mutating=tool.annotations?.readOnlyHint!==true;
       if(mutating&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
       const id=sha(mutating?'mutation:'+args.callId:crypto.randomUUID());
       const now=Date.now(),job={id,name,args,mutating,fingerprint:sha(canonical({name,args})),createdAt:now,expiresAt:now+600000};
-      try{return await request('/invoke',job);}
+      // The relay answers after 25 seconds at the latest. Asking for the same job again only goes on waiting, as long as the computer is there.
+      try{for(const end=now+PATIENCE_MS;;){const r=await request('/invoke',job,signal);if(state(r)!=='queued'||r.structuredContent.online!==true||Date.now()>end)return r;}}
       catch(e){
-        if(standby&&BROKEN.test(e.message)){const r=await standby.invoke(name,args,undefined,id);if(r.structuredContent?.code!=='MAC_AGENT_OFFLINE')return r;}
+        if(standby&&BROKEN.test(e.message)){const r=await standby.invoke(name,args,signal,id);if(r.structuredContent?.code!=='MAC_AGENT_OFFLINE')return r;}
         return uncertain(id,args.callId,'CHANNEL_RESPONSE_NOT_OBSERVED');
       }
     },

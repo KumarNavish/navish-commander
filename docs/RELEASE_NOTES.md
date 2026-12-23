@@ -1,3 +1,11 @@
+# Runtime 1.10.0-rc.5 / personal connector 0.8.4 candidate: made for chats in the cloud
+
+- **One call can wait 200 seconds** instead of 20 (Claude gives a tool call 240). Each call costs a cloud chat a turn of some seconds and all its context, so a job of three minutes now takes one call and not nine. Commands, batches and output have longer default waits. A reply that takes longer than 15 seconds comes as an event stream with a sign of life every ten seconds, because hosts give up on a silent request.
+- The relay delivers 48 calls at once instead of 16, so that chats that wait do not hold up others.
+- A chat that stops no longer keeps its request open.
+- The other way through the front door starts at once when the relay is lost, also while a slow job runs.
+- wrangler 4.177.0.
+
 # Runtime 1.10.0-rc.4 / personal connector 0.8.3 candidate: two ways between cloud chats and the computer
 
 - If Cloudflare does not run the relay, calls go through the front door on Netlify, and the computer asks there for work. Both start by themselves and end some minutes after the relay is back. A call keeps its operation ID on both ways, and the journal on the computer runs an ID once: in the test the same call arrives over both ways at the same moment, with one effect and the same reply.

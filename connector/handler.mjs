@@ -21,7 +21,23 @@ const page=(title,content,callbackOrigin,refresh='')=>new Response(`<!doctype ht
   {headers:{...headers,'content-type':'text/html; charset=utf-8','content-security-policy':`default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${callbackOrigin}; frame-ancestors 'none'; base-uri 'none'`}});
 const waiting=(ticket,code,callbackOrigin)=>page('Waiting for your computer',`<h1>Look at your computer</h1><p>A window there shows this code. Click Allow if it is the same.</p><p><b>${escapeHtml(code)}</b></p>`,callbackOrigin,`<meta http-equiv="refresh" content="1;url=/oauth/wait?ticket=${encodeURIComponent(ticket)}">`);
 
-export function createHandler({origin,secret,agentToken,store,catalog:given,approvals,waitMs=40000,buildInfo,queueOverride,extraRedirects}) {
+/**
+ * Most calls are answered at once, as JSON. Hosts and proxies want to see the head of a reply after 40 seconds at the latest, so a call
+ * that takes longer goes on as an event stream with a sign of life every ten seconds, and one call can wait for minutes.
+ */
+async function inTime(done,id,streams,ms){
+  if(!streams)return done;
+  let timer;const early=await Promise.race([done,new Promise(r=>{timer=setTimeout(r,ms);})]);clearTimeout(timer);if(early)return early;
+  const text=new TextEncoder();let beat;
+  return new Response(new ReadableStream({
+    start(c){
+      const put=t=>{try{c.enqueue(text.encode(t));}catch{clearInterval(beat);}};put(': working\n\n');beat=setInterval(()=>put(': working\n\n'),10000);
+      done.then(r=>r.text()).catch(()=>JSON.stringify({jsonrpc:'2.0',id:id??null,error:{code:-32603,message:'The reply was lost. Read it with commander_connector_receipt and the same callId.'}}))
+        .then(t=>{put('event: message\ndata: '+t+'\n\n');clearInterval(beat);try{c.close();}catch{}});
+    },cancel(){clearInterval(beat);}
+  }),{headers:{...headers,'content-type':'text/event-stream','cache-control':'no-store, no-transform'}});
+}
+export function createHandler({origin,secret,agentToken,store,catalog:given,approvals,waitMs=40000,streamAfterMs=15000,buildInfo,queueOverride,extraRedirects}) {
   const auth=createAuth({origin,secret,agentToken,store,extraRedirects});
   // A list that never changes, or a function that gives the newest one.
   const current=typeof given==='function'?given:()=>given;
@@ -107,8 +123,8 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
       });
       const transport=new WebStandardStreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
       await server.connect(transport);
-      try{return await transport.handleRequest(req,{parsedBody:parsed,authInfo:{token:'[authenticated]',clientId:identity.client_id,scopes:[SCOPE]}});}
-      finally{await server.close();}
+      const done=transport.handleRequest(req,{parsedBody:parsed,authInfo:{token:'[authenticated]',clientId:identity.client_id,scopes:[SCOPE]}}).finally(()=>server.close());
+      return await inTime(done,parsed?.id,/text\/event-stream/.test(req.headers.get('accept')??''),streamAfterMs);
     }catch(e){return json({error:'invalid_request'},400);}
   };
 }

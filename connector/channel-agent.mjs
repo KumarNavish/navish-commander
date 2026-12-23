@@ -3,8 +3,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {encodeChannelMessage,MAX_CHANNEL_MESSAGE_BYTES} from './channel-codec.mjs';
 import {boundResultEnvelopeWithJson} from './result-envelope.mjs';
 
-export const DEFAULT_CHANNEL_MAX_INFLIGHT=16;
-export const MAX_CHANNEL_INFLIGHT_LIMIT=24;
+// Many of these calls only wait for something that runs anyway.
+export const DEFAULT_CHANNEL_MAX_INFLIGHT=48;
+export const MAX_CHANNEL_INFLIGHT_LIMIT=64;
 
 export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,present,catalog,approve,onState,WebSocketImpl=WebSocket,log=console.error}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');

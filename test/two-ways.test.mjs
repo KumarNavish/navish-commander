@@ -65,3 +65,17 @@ test('a reply that only got lost never sends the call a second way',async()=>{
   let second=0;const c=createChannelClient({origin:'https://channel.example',token:'t'.repeat(64),catalog,standby:{invoke:async()=>{second++;return toolResult({state:'completed'});}},fetchImpl:async()=>{throw Error('timeout');}});
   assert.equal((await c.invoke('commander_write_file',{callId:'x',content:'1'})).structuredContent.code,'CHANNEL_RESPONSE_NOT_OBSERVED');assert.equal(second,0);
 });
+
+test('a call that takes long goes on as an event stream, which a normal client reads like any other reply',async()=>{
+  const origin='https://front.example',secret=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex'),store=new Store(),kinds=[];
+  const handle=createHandler({origin,secret,agentToken,store,catalog,streamAfterMs:300,queueOverride:{invoke:async(name,args)=>{await delay(args.sessionId==='slow'?900:5);if(args.sessionId==='broken'){await delay(600);throw Error('gone');}return toolResult({state:'completed',said:args.sessionId});},receipt:async()=>toolResult({state:'unknown'})}});
+  const a=createAuth({origin,secret,agentToken,store}),c=a.register({redirect_uris:['https://claude.ai/api/mcp/auth_callback'],token_endpoint_auth_method:'none'}),verifier=crypto.randomBytes(40).toString('base64url');
+  const params={client_id:c.client_id,redirect_uri:c.redirect_uris[0],response_type:'code',resource:origin+'/mcp',scope:'commander',state:'x',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
+  const {access_token}=await a.token({grant_type:'authorization_code',resource:params.resource,client_id:c.client_id,redirect_uri:params.redirect_uri,code:new URL(a.consent(a.authorize(params))).searchParams.get('code'),code_verifier:verifier});
+  const {Client}=await import('@modelcontextprotocol/sdk/client/index.js'),{StreamableHTTPClientTransport}=await import('@modelcontextprotocol/sdk/client/streamableHttp.js'),client=new Client({name:'x',version:'1'});
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+access_token}},fetch:async(u,i)=>{const r=await handle(new Request(u,i));if(i.method==='POST')kinds.push(r.headers.get('content-type'));return r;}}));
+  const ask=id=>client.callTool({name:'commander_process_output',arguments:{sessionId:id}});
+  kinds.length=0;assert.equal((await ask('quick')).structuredContent.said,'quick');assert.match(kinds[0],/^application\/json/);
+  kinds.length=0;const t=Date.now();assert.equal((await ask('slow')).structuredContent.said,'slow');assert.match(kinds[0],/^text\/event-stream/);assert.ok(Date.now()-t<1600);
+  assert.equal((await ask('broken')).structuredContent.state,'uncertain');await client.close();
+});

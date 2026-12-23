@@ -12,7 +12,7 @@ export function createQueue({store,catalog,now=()=>Date.now(),waitMs=40000,delay
     return toolResult({state:request?'queued':'unknown',operationId:id,callId:request?.args?.callId??null,retrySafe:false,
       message:request?'Receipt not observed. Inspect this same operation ID; never submit a new mutation ID.':'No matching request exists.'});
   }
-  async function invoke(name,args,_signal,given) {
+  async function invoke(name,args,signal,given) {
     const tool=await find(name);if(!tool)throw Error('UNKNOWN_TOOL');
     const mutating=tool.annotations?.readOnlyHint!==true;
     if(mutating&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
@@ -37,8 +37,8 @@ export function createQueue({store,catalog,now=()=>Date.now(),waitMs=40000,delay
     // A publication acknowledgement can be lost. Publishing the identical
     // durable request again only restores queue visibility, never a new intent.
     await store.setJSON('pending/'+id,{id},{onlyIfNew:true});
-    const until=now()+waitMs;
-    while(now()<until){const r=await store.get('results/'+id,{type:'json',consistency:'strong'});if(r)return r.response;await delay(200);}
+    const from=now(),until=from+waitMs;
+    while(now()<until&&!signal?.aborted){const r=await store.get('results/'+id,{type:'json',consistency:'strong'});if(r)return r.response;await delay(now()-from<10000?200:1000);}
     return receipt(id);
   }
   async function complete({id,fingerprint,response}) {

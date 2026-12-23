@@ -121,7 +121,7 @@ const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope
   const mutating=tool.annotations?.readOnlyHint!==true;
   // Recovery semantics come from the installed catalog, never a relay flag.
   return executeJournaledJob({job:{...job,mutating},stateDir:config.stateDir,
-    call:(name,args)=>scheduleLocalCall(mutating,async()=>(await localServer()).callTool({name,arguments:args},undefined,{timeout:120000})),upload});
+    call:(name,args)=>scheduleLocalCall(mutating,async()=>(await localServer()).callTool({name,arguments:args},undefined,{timeout:240000})),upload});
 };
 // One call can arrive over both ways. The second one waits for the first, and then the journal has the reply.
 const executing=new Map();

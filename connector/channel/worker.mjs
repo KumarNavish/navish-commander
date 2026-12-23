@@ -6,7 +6,10 @@ import {decodeChannelMessage} from '../channel-codec.mjs';
 
 const ID=/^[a-f0-9]{64}$/,CALL=/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
 const PUBLIC_PATHS=new Set(['/mcp','/.well-known/oauth-protected-resource','/.well-known/oauth-authorization-server','/oauth/register','/oauth/authorize','/oauth/wait','/oauth/token']);
-const MAX_DO_INFLIGHT=24;
+const MAX_DO_INFLIGHT=64;
+// What a connection remembers about a delivered call has to be short: whether it may change something, and the start of its ID.
+const mark=(id,mutating)=>(mutating?'w':'r')+id.slice(0,16),marks=(a,id)=>a.inflight.some(m=>m.slice(1)===id.slice(0,16));
+const PATIENCE_MS=205000;
 const LEGACY_INFLIGHT=4;
 const canonical=x=>Array.isArray(x)?'['+x.map(canonical).join(',')+']':x&&typeof x==='object'?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x);
 const sha=async x=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(x))),v=>v.toString(16).padStart(2,'0')).join('');
@@ -135,7 +138,7 @@ export class CommanderChannel extends DurableObject {
     const row=this.row(id);if(row?.response)return JSON.parse(row.response);
     // Without its database the relay cannot say that there was nothing.
     if(!row&&this.storage!=='ok')return result({state:'uncertain',code:'RELAY_RECORDS_PAUSED',operationId:id,callId:null,retrySafe:false,message:'Send the same call again with the same callId. The computer then gives the original reply, and nothing runs twice.'},true);
-    return result({state:row?'queued':'unknown',operationId:id,callId:row?JSON.parse(row.job).args?.callId??null:null,retrySafe:false});
+    return result({state:row?'queued':'unknown',...(row?{online:!!this.agent()}:{}),operationId:id,callId:row?JSON.parse(row.job).args?.callId??null:null,retrySafe:false});
   }
   async synced(){try{await this.ctx.storage.sync();}catch{/* the database refuses; what is in memory goes on */}}
   notify(id,response){for(const resolve of this.waiters.get(id)??[])resolve(response);this.waiters.delete(id);}
@@ -149,12 +152,11 @@ export class CommanderChannel extends DurableObject {
     // never stall behind a burst of slow mutations.
     const reservedReads=cap>=8?Math.min(4,Math.floor(cap/4)):0;
     const maxMutating=cap-reservedReads;
-    let inflightMutating=0;
-    if(reservedReads>0)for(const id of a.inflight){const row=this.row(id);if(row&&JSON.parse(row.job).mutating)inflightMutating++;}
-    const exclusion=a.inflight.length?' AND id NOT IN ('+a.inflight.map(()=>'?').join(',')+')':'';
+    let inflightMutating=a.inflight.filter(m=>m[0]==='w').length;
+    const exclusion=a.inflight.length?' AND substr(id,1,16) NOT IN ('+a.inflight.map(()=>'?').join(',')+')':'';
     const fetchLimit=Math.min(slots+16,40);
-    const stored=this.db(sql=>sql.exec('SELECT id,job,created FROM jobs WHERE response IS NULL'+exclusion+' ORDER BY created LIMIT ?',...a.inflight,fetchLimit).toArray(),[]).filter(r=>!this.memory.has(r.id));
-    const rows=[...stored,...[...this.memory.values()].filter(r=>!r.response&&!a.inflight.includes(r.id))].sort((x,y)=>x.created-y.created).slice(0,fetchLimit);
+    const stored=this.db(sql=>sql.exec('SELECT id,job,created FROM jobs WHERE response IS NULL'+exclusion+' ORDER BY created LIMIT ?',...a.inflight.map(m=>m.slice(1)),fetchLimit).toArray(),[]).filter(r=>!this.memory.has(r.id));
+    const rows=[...stored,...[...this.memory.values()].filter(r=>!r.response&&!marks(a,r.id))].sort((x,y)=>x.created-y.created).slice(0,fetchLimit);
     if(!rows.length)return;
     const reads=[],writes=[];
     for(const row of rows){
@@ -176,7 +178,7 @@ export class CommanderChannel extends DurableObject {
     for(const {id,job} of selected){
       // Expiry is decided by the local journal: a previously executed request
       // can have a retained result even after its initial dispatch deadline.
-      a.inflight.push(id);dirty=true;
+      a.inflight.push(mark(id,job.mutating));dirty=true;
       try{ws.send(JSON.stringify({type:'job',job}));}
       catch{a.ready=false;break;}
     }
@@ -192,8 +194,11 @@ export class CommanderChannel extends DurableObject {
         if(mutating&&!CALL.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
         const id=await sha(mutating?'mutation:'+args.callId:crypto.randomUUID()),now=Date.now();
         const job={id,name,args,mutating,fingerprint:await sha(canonical({name,args})),createdAt:now,expiresAt:now+600000};
-        const response=await this.fetch(new Request('https://channel.internal/invoke',{method:'POST',body:JSON.stringify(job),...(signal?{signal}:{})}));
-        if(!response.ok)throw Error('CHANNEL_RESPONSE_NOT_OBSERVED');return response.json();
+        for(;;){
+          const response=await this.fetch(new Request('https://channel.internal/invoke',{method:'POST',body:JSON.stringify(job),...(signal?{signal}:{})}));
+          if(!response.ok)throw Error('CHANNEL_RESPONSE_NOT_OBSERVED');
+          const r=await response.json(),v=r.structuredContent;if(v?.state!=='queued'||!v.online||signal?.aborted||Date.now()-now>PATIENCE_MS)return r;
+        }
       }}});
   }
   async fetch(req){
@@ -275,7 +280,7 @@ export class CommanderChannel extends DurableObject {
       this.finish(row,b.response);await this.synced();
       const response=JSON.parse(row.response);
       this.notify(b.id,response);
-      const latest=ws.deserializeAttachment();latest.inflight=latest.inflight.filter(id=>id!==b.id);ws.serializeAttachment(latest);
+      const latest=ws.deserializeAttachment();latest.inflight=latest.inflight.filter(m=>m.slice(1)!==b.id.slice(0,16));ws.serializeAttachment(latest);
       ws.send(JSON.stringify({type:'ack',id:b.id}));await this.dispatch();
     }catch{ws.close(1008,'Invalid or unacknowledged channel message');}
   }

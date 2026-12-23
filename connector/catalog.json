@@ -1,5 +1,5 @@
 {
-  "version": "1.10.0-rc.4",
+  "version": "1.10.0-rc.5",
   "tools": [
     {
       "name": "commander_devices",
@@ -1065,10 +1065,10 @@
             "type": "string"
           },
           "wait_ms": {
-            "description": "Default 15000. Use 0 to start something that should keep running.",
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 200000,
+            "description": "Default 30000. Give a long command up to 200000 and save calls. Use 0 to start something that should keep running."
           },
           "sessionId": {
             "description": "Name for this process; default is the callId.",
@@ -1127,10 +1127,11 @@
             "maximum": 65536
           },
           "wait_ms": {
-            "default": 15000,
+            "default": 60000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 200000,
+            "description": "Up to 200000: one long wait costs less than many short ones."
           },
           "until": {
             "default": "exit",
@@ -1440,10 +1441,11 @@
             }
           },
           "wait_ms": {
-            "default": 15000,
+            "default": 30000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 200000,
+            "description": "How long to wait for all of them."
           },
           "maxTotalBytes": {
             "default": 16384,
@@ -1479,10 +1481,11 @@
             "type": "string"
           },
           "wait_ms": {
-            "default": 15000,
+            "default": 60000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 200000,
+            "description": "Up to 200000: one long wait costs less than many short ones."
           },
           "maxBytesPerWorker": {
             "default": 4096,

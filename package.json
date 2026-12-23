@@ -1,6 +1,6 @@
 {
   "name": "@kumnav/navish-commander",
-  "version": "1.10.0-rc.4",
+  "version": "1.10.0-rc.5",
   "private": true,
   "description": "Durable local execution and parallel worker orchestration over MCP",
   "type": "module",
@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "2.1.2",
-    "wrangler": "4.135.0"
+    "wrangler": "4.177.0"
   },
   "overrides": {
     "tmp": "0.2.7",
