@@ -661,6 +661,8 @@ let probe = socket(AF_UNIX, SOCK_STREAM, 0); if with(&addr, { connect(probe, $0,
 umask(0o077); let server = socket(AF_UNIX, SOCK_STREAM, 0)
 guard with(&addr, { bind(server, $0, len) }) == 0, listen(server, 16) == 0 else { FileHandle.standardError.write("cannot listen on \(path)\n".data(using: .utf8)!); exit(2) }
 func serve(_ fd: Int32, _ id: Int) {
+  // Exact timers while somebody works. Otherwise macOS stretches every short wait of a background program.
+  let busy = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "computer use"); defer { ProcessInfo.processInfo.endActivity(busy) }
   let s = Session(id); var buffer = Data(), chunk = [UInt8](repeating: 0, count: 65536)
   defer { locks.free(id); close(fd); useLock.lock(); open_ -= 1; lastUse = now(); useLock.unlock() }
   while true {
@@ -683,7 +685,7 @@ Thread.detachNewThread {
   var id = 0
   while true { let fd = accept(server, nil, nil); if fd < 0 { continue }
     var uid = uid_t(0), gid = gid_t(0); if getpeereid(fd, &uid, &gid) != 0 || uid != getuid() { close(fd); continue }
-    id += 1; let me = id; useLock.lock(); open_ += 1; useLock.unlock(); let t = Thread { serve(fd, me) }; t.stackSize = 8 << 20; t.start() }
+    id += 1; let me = id; useLock.lock(); open_ += 1; useLock.unlock(); let t = Thread { serve(fd, me) }; t.stackSize = 8 << 20; t.qualityOfService = .userInteractive; t.start() }
 }
 let ns = NSApplication.shared; ns.setActivationPolicy(.accessory); loadLayout(); front.start()
 DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { _ in loadLayout() }

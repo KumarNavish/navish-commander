@@ -424,7 +424,9 @@ export async function perform(plan,P,{deadline=Infinity,note,from=0,failed=0,sto
           if(s.do==='wait')await run.giveBack();                             // Waiting needs nobody's screen.
           const r=await run.step(s);if(!before.length&&s.do==='open')before=run.items;if(s.do==='read')run.reads.push(r??'');
           done.push(`${n+1} ${r===null?'skipped, not there':'ok'} ${short(s)}${r&&r!=='background'?': '+r:''}${run.answered?.length?` (answered the dialog ${run.answered.join(', ')})`:''} ${Date.now()-t}ms`);run.answered=null;
-          if(s.do!=='wait'&&s.do!=='read'&&r!==null){const next=steps[n+1];if(s.do==='set'&&next?.do==='set')continue;await run.change(n===steps.length-1?(note?80:450):160);}
+          if(s.do!=='wait'&&s.do!=='read'&&r!==null){const next=steps[n+1];if(s.do==='set'&&next?.do==='set')continue;
+            // After a click a dialog may come, and the next step could mean something in it. Text in a field needs no such pause: the next step looks and waits by itself.
+            await run.change(n===steps.length-1?(note?80:450):s.do==='set'?30:160);}
         }catch(e){if(!e.code)throw e;error=e;at=n;break;}
       }
       step=error&&at>=0?short(steps[at]):undefined;
