@@ -79,7 +79,7 @@ test('MCP reports worker failure distinctly from successful observation',async()
 test('MCP cancellation exposes the terminal worker state',async()=>{
   const lab=workspace(),c=await connect(lab);
   try{
-    const start=await c.call('commander_start_batch',{device:'local',callId:'start-owned',batchId:'cancel-owned',
+    const start=await c.call('commander_start_batch',{device:'local',callId:'start-owned',batchId:'cancel-owned',wait_ms:500,
       workers:[{id:'owned',role:'cancellation fixture',cwd:lab.root,transport:'pipe',command:'sleep 30'}]});
     assert.equal(start.operationState,'running');
     const cancelled=await c.call('commander_cancel_batch',{device:'local',callId:'cancel-owned',batchId:'cancel-owned'});

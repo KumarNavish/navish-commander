@@ -349,7 +349,7 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
       assert.deepEqual(await http('/receipt',{id:input.id}),notice);
       let output='',offset=0;
       while(offset<700000){
-        const args={device:'local',sessionId:'large-output',offset,maxBytes:65536},name='commander_process_output';
+        const args={device:'local',sessionId:'large-output',offset,maxBytes:65536,wait_ms:500},name='commander_process_output';
         const r=await http('/invoke',{id:sha('large-read-'+offset),name,args,mutating:false,fingerprint:sha(canonical({name,args})),createdAt:Date.now(),expiresAt:Date.now()+60000});
         assert.equal(r.isError,false);const page=r.structuredContent.result;
         assert.ok(page.nextOffset>offset);output+=page.output;offset=page.nextOffset;

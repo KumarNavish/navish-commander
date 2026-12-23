@@ -4,6 +4,7 @@
 - The relay delivers 48 calls at once instead of 16, so that chats that wait do not hold up others.
 - A chat that stops no longer keeps its request open.
 - The other way through the front door starts at once when the relay is lost, also while a slow job runs.
+- The automatic update went back to an older version when `main` had a merge commit that the installed branch did not know. It now compares the files as well.
 - wrangler 4.177.0.
 
 # Runtime 1.10.0-rc.4 / personal connector 0.8.3 candidate: two ways between cloud chats and the computer

@@ -26,7 +26,9 @@ async function main(){
     if(git('status','--porcelain','--untracked-files=no')!=='')return stop(`${repo} has changes of its own`);
     if(git('fetch','-q','origin','refs/heads/main')===null)return stop('git could not get the version');
     // Installed can be newer than main, while a pull request is still open. Never go back to something that is already contained in it.
-    if(s.installed&&git('merge-base','--is-ancestor',remote,s.installed)!==null){save({...s,older:remote});if(now)say({state:'installed-is-newer-than-main',version:s.version});return;}
+    // The merge commit of a pull request is not part of the branch that goes on, but its files are: compare them, not only the history.
+    const shared=s.installed&&git('merge-base',remote,s.installed);
+    if(shared&&(shared===remote||git('rev-parse',shared+'^{tree}')===git('rev-parse',remote+'^{tree}'))){save({...s,older:remote});if(now)say({state:'installed-is-newer-than-main',version:s.version});return;}
     if(git('checkout','-q','--detach',remote)===null)return stop('git could not get the version');
     // Our own version number is in this file as well, and it says nothing about the libraries.
     const l=read(path.join(repo,'package-lock.json'));delete l.version;if(l.packages?.[''])delete l.packages[''].version;const sum=crypto.createHash('sha256').update(JSON.stringify(l)).digest('hex');
