@@ -14,9 +14,9 @@ const wrangler=(args,quiet)=>spawnSync(process.execPath,[path.join(root,'node_mo
 const digest=connectorDigest();
 if(JSON.parse(fs.readFileSync('connector/build.json')).sourceSha256!==digest)throw Error('Run node connector/prepare-release.mjs first');
 async function live(origin){
-  let seen;
-  for(let i=0;i<30;i++){try{seen=(await (await fetch(origin+'/health',{cache:'no-store'})).json()).connector;if(seen?.sourceSha256===digest)return seen.version;}catch{}await sleep(2000);}
-  throw Error(`${origin} still reports ${seen?.version??'nothing'}`);
+  let seen,why;
+  for(let i=0;i<30;i++){try{const h=await (await fetch(origin+'/health',{cache:'no-store'})).json();if(h.error==='RELAY_NOT_STARTED'){why=h.reason;if(i>4)break;}seen=h.connector;if(seen?.sourceSha256===digest)return seen.version;}catch{}await sleep(2000);}
+  throw Error(why?`Cloudflare does not start the relay: ${why}`:`${origin} still reports ${seen?.version??'nothing'}`);
 }
 if(!config.channelOrigin?.startsWith('https://'))throw Error('No hosted channel is configured');
 if(/not logged in|not authenticated/i.test((r=>r.stdout+r.stderr)(wrangler(['whoami'],true)))){
@@ -24,17 +24,19 @@ if(/not logged in|not authenticated/i.test((r=>r.stdout+r.stderr)(wrangler(['who
   console.log('Cloudflare sign-in has expired. Your browser opens now; choose Allow there.');
   if(wrangler(['login']).status!==0)throw Error('Cloudflare sign-in did not finish');
 }
+let broken;
 console.log('1/2 Cloudflare Worker');
 try{
   if(wrangler(['deploy','--config',channel]).status!==0)throw Error('The deploy did not finish');
   console.log('Live: '+await live(config.channelOrigin));
-}catch(e){console.error(e.message+`\nTo go back: node node_modules/wrangler/bin/wrangler.js rollback --config ${channel}`);process.exit(1);}
+}catch(e){broken=e.message;console.error(broken+`\nTo go back: node node_modules/wrangler/bin/wrangler.js rollback --config ${channel}`);}
 // The front door is a second address for the same relay. An older one keeps working with the new Worker.
 if(new URL(config.origin).host.endsWith('.netlify.app')){
   const state=[path.join(root,'connector/.netlify/state.json'),path.join(root,'.netlify/state.json')].find(fs.existsSync);
-  if(!state){console.log('2/2 Netlify front door: skipped, this checkout is not linked to its site');process.exit(0);}
+  if(!state){console.log('2/2 Netlify front door: skipped, this checkout is not linked to its site');process.exit(broken?1:0);}
   console.log('2/2 Netlify front door');
   const r=spawnSync('npx',['--yes','netlify-cli@27.8.0','deploy','--prod','--context','production','--site',JSON.parse(fs.readFileSync(state)).siteId],{env,stdio:'inherit'});
   try{if(r.status!==0)throw Error('The deploy did not finish');console.log('Live: '+await live(config.origin));}
   catch(e){console.error(e.message+'\nThe Worker is updated. The front door can go back under Deploys on netlify.com.');process.exit(1);}
 }
+if(broken){console.log('Cloud chats go through the front door until the relay runs again.');process.exit(4);}

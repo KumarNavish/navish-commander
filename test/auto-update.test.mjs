@@ -21,6 +21,10 @@ test('main is followed: a new commit is installed once, a failed one is left alo
   git(repo,'checkout','-q','--','package.json');check('--now');assert.equal(state().version,'1.4.0');
   // A version from an open pull request is installed by hand; main is still behind it and must not take its place.
   const ahead=(()=>{git(repo,'checkout','-q','-b','ahead');fs.writeFileSync(repo+'/new','1');git(repo,'add','-A');git(repo,'commit','-qm','ahead');return git(repo,'rev-parse','HEAD');})();fs.writeFileSync(base+'/auto-update.json',JSON.stringify({installed:ahead,version:'1.5.0'}));const n=log().length;check();check();assert.equal(log().length,n);assert.match(check('--now').stdout,/newer-than-main/);assert.equal(state().installed,ahead);
+  // The same after the first part of the branch was merged on GitHub: main has a merge commit that the branch does not know, but no file that it lacks.
+  git(repo,'push','-q','origin','ahead');git(origin,'merge','-q','--no-ff','-m','merge','ahead');git(repo,'checkout','-q','ahead');fs.writeFileSync(repo+'/newer','1');git(repo,'add','-A');git(repo,'commit','-qm','newer');const newer=git(repo,'rev-parse','HEAD');
+  fs.writeFileSync(base+'/auto-update.json',JSON.stringify({installed:newer,version:'1.6.0'}));check();assert.equal(log().length,n,'main must not replace the newer version of the branch');assert.equal(state().installed,newer);
+  git(origin,'commit','-q','--allow-empty','-m','x');fs.writeFileSync(origin+'/other','1');git(origin,'add','-A');git(origin,'commit','-qm','something else');check();assert.equal(log().length,n+1,'what is only on main does get installed');
   git(repo,'remote','set-url','origin',root+'/nowhere');assert.match(check('--now').stdout,/github-not-reached/);
 });
 test('the change-over waits for running calls, but not for ever',async t=>{

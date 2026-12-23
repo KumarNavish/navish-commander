@@ -121,7 +121,13 @@ const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope
   const mutating=tool.annotations?.readOnlyHint!==true;
   // Recovery semantics come from the installed catalog, never a relay flag.
   return executeJournaledJob({job:{...job,mutating},stateDir:config.stateDir,
-    call:(name,args)=>scheduleLocalCall(mutating,async()=>(await localServer()).callTool({name,arguments:args},undefined,{timeout:120000})),upload});
+    call:(name,args)=>scheduleLocalCall(mutating,async()=>(await localServer()).callTool({name,arguments:args},undefined,{timeout:240000})),upload});
+};
+// One call can arrive over both ways. The second one waits for the first, and then the journal has the reply.
+const executing=new Map();
+const executeOnce=(job,upload)=>{
+  const run=Promise.resolve(executing.get(job.id)).catch(()=>{}).then(()=>executeJob(job,upload));
+  executing.set(job.id,run);run.catch(()=>{}).finally(()=>{if(executing.get(job.id)===run)executing.delete(job.id);});return run;
 };
 // Periodic background compaction of expired/oversized completed read-only
 // journal entries (never touches active, queued, mutating, or uncertain records).
@@ -135,19 +141,23 @@ const compactionTimer=setInterval(compact,60*60*1000);
 compactionTimer.unref?.();
 setTimeout(compact,5*60*1000).unref();
 
-let heartbeat=0,backoff=1000;
-try{
-  await localServer();
-  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped,signal:shutdown.signal,maxInflight,present:presentResponse,catalog:liveCatalog,approve:askOwner});
-  else while(!stopped()){
+/**
+ * The way through the front door: ask it for work again and again. It is the only way without a channel, and otherwise the standby
+ * for the time in which the relay does not run. `wanted` says when.
+ */
+async function pollFrontDoor(wanted=()=>true){
+  let heartbeat=0,backoff=1000,on=false;
+  while(!stopped()){
+    if(!wanted()){if(on)console.error(JSON.stringify({event:'standby-ended'}));on=false;heartbeat=0;await sleep(3000);continue;}
     try{
       if(Date.now()-heartbeat>60000){await request('/agent/heartbeat',{},shutdown.signal);heartbeat=Date.now();}
       if(inflight.size>=maxInflight){await Promise.race(inflight.values());continue;}
-      const {jobs}=await request('/agent/poll',undefined,shutdown.signal);
+      const {jobs}=await request('/agent/poll'+(inflight.size?'?busy='+[...inflight.keys()].map(id=>id.slice(0,16)).join(','):''),undefined,shutdown.signal);
+      if(!on){on=true;if(config.channelOrigin)console.error(JSON.stringify({event:'standby-ready'}));}
       for(const job of jobs??[]){
         if(stopped())break;
         if(inflight.has(job.id)||inflight.size>=maxInflight)continue;
-        const p=executeJob(job).catch(e=>console.error(JSON.stringify({event:'job-not-acknowledged',id:job.id,code:e.message}))).finally(()=>inflight.delete(job.id));
+        const p=executeOnce(job).catch(e=>console.error(JSON.stringify({event:'job-not-acknowledged',id:job.id,code:e.message}))).finally(()=>inflight.delete(job.id));
         inflight.set(job.id,p);
       }
       backoff=1000;
@@ -155,6 +165,20 @@ try{
       if(jobs?.length)await sleep(500);
     }catch(e){if(stopped())break;console.error(JSON.stringify({event:'relay-unavailable',code:e.message,retryInMs:backoff}));await sleep(backoff);backoff=Math.min(backoff*2,60000);}
   }
+}
+/** Standby from five seconds after the channel was lost until some minutes after it came back, so that no call stays behind there. */
+function standby({now=Date.now,lost=5000,after=200000}={}){
+  let up=0,down=now(),last=-Infinity;
+  return {onState:v=>{if(v)up=now();else{if(up&&now()-up>20000)down=now();up=0;}},
+    wanted:()=>{if(!(up&&now()-up>2000)&&now()-down>lost)last=now();return now()-last<after;}};
+}
+try{
+  await localServer();
+  if(config.channelOrigin){
+    const other=standby();
+    await Promise.all([runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob:executeOnce,stopped,signal:shutdown.signal,maxInflight,present:presentResponse,catalog:liveCatalog,approve:askOwner,onState:other.onState}),
+      config.origin===config.channelOrigin?null:pollFrontDoor(other.wanted)]);
+  }else await pollFrontDoor();
   await Promise.allSettled(inflight.values());
 }catch(error){if(!stopped()||error.message!=='AGENT_STOPPED')throw error;}
 finally{clearInterval(compactionTimer);try{await client?.close();}catch{}release();closeStateTransactions();}

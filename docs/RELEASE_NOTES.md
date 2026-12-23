@@ -1,3 +1,25 @@
+# Runtime 1.10.0-rc.6 / personal connector 0.8.5 candidate
+
+- **Corrected in 1.10.0-rc.5:** it allowed waits of 200 seconds, with 60 as the default for output. The front door on Netlify ends every request after 60 seconds, also a stream that is still sending: from a cloud chat, waits of 46 and 54 seconds came back, 58 and more were lost. Waits now end after 50 seconds at the latest, and a call that takes longer is answered as `queued` after 55.
+- **The relay stays below the daily limit by itself.** At the limit Cloudflare stops the whole relay, not only its database, so going on from memory helps only before that. The relay now counts its rows and stops using the database at 80 percent of the day's allowance. The internal `/status` shows the count.
+- When the relay is back before the computer has noticed, calls still find the computer at the front door instead of hearing that it is offline.
+
+# Runtime 1.10.0-rc.5 / personal connector 0.8.4 candidate: made for chats in the cloud
+
+- One call can wait 50 seconds instead of 20. Each call costs a cloud chat a turn of some seconds and all its context. A reply that takes longer than 15 seconds comes as an event stream with a sign of life every ten seconds.
+- The relay delivers 48 calls at once instead of 16, so that chats that wait do not hold up others.
+- A chat that stops no longer keeps its request open.
+- The other way through the front door starts at once when the relay is lost, also while a slow job runs.
+- The automatic update went back to an older version when `main` had a merge commit that the installed branch did not know. It now compares the files as well.
+- wrangler 4.177.0.
+
+# Runtime 1.10.0-rc.4 / personal connector 0.8.3 candidate: two ways between cloud chats and the computer
+
+- If Cloudflare does not run the relay, calls go through the front door on Netlify, and the computer asks there for work. Both start by themselves and end some minutes after the relay is back. A call keeps its operation ID on both ways, and the journal on the computer runs an ID once: in the test the same call arrives over both ways at the same moment, with one effect and the same reply.
+- A reply that is only missing still never causes a second dispatch.
+- `/health` of the relay says why Cloudflare does not start it. Publishing goes on with the front door in that case.
+- `navish-update` says what it is doing.
+
 # Runtime 1.10.0-rc.3 / personal connector 0.8.2 candidate: an update repairs a broken relay
 
 - A relay that answers only with errors accepts no connector, so an update went back, although only its new code could repair the relay. Now an update publishes the hosted code first if the relay is broken. If that is not possible, the new version stays, because the old one could not connect either; `last-update.json` says why.

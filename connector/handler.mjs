@@ -13,7 +13,7 @@ const receiptTool={name:'commander_connector_receipt',description:'Read the repl
   inputSchema:{type:'object',properties:{operationId:{type:'string',pattern:'^[a-f0-9]{64}$'},callId:{type:'string',pattern:callIdPattern.source}},oneOf:[{required:['operationId']},{required:['callId']}],additionalProperties:false},
   annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}};
 
-const REASONS={offline:'Your computer is not reachable. It must be on and online, with Commander running.',busy:'Your computer is already asking you something. Answer that window first, then try again.',denied:'You did not allow it. For ten minutes nobody can ask again.',
+const REASONS={relay:'The relay on Cloudflare does not run now, and a new connection needs it. Programs that are already connected go on. Try again after midnight UTC, when its daily limits start again.',offline:'Your computer is not reachable. It must be on and online, with Commander running.',busy:'Your computer is already asking you something. Answer that window first, then try again.',denied:'You did not allow it. For ten minutes nobody can ask again.',
   paused:'A request was refused a short time ago. Try again in a few minutes.',unanswered:'Nobody answered on your computer. Try again when you are there.',unknown:'This request is over. Start again from the program that you want to connect.',old:'The Commander on your computer is too old for this. Update it first.'};
 const who=url=>url.hostname==='claude.ai'?'Claude':url.hostname==='chatgpt.com'?'ChatGPT':/^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname)?'A program on a computer':url.hostname;
 const page=(title,content,callbackOrigin,refresh='')=>new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">${refresh}<title>${escapeHtml(title)}</title><style>body{font:18px system-ui;max-width:600px;margin:10vh auto;padding:24px;color:#17332d}button{font:inherit;padding:12px 24px;margin:16px 0;background:#17332d;color:white;border:0;border-radius:8px}b{font:600 34px ui-monospace,monospace;letter-spacing:.15em}</style>${content}</html>`,
@@ -21,7 +21,23 @@ const page=(title,content,callbackOrigin,refresh='')=>new Response(`<!doctype ht
   {headers:{...headers,'content-type':'text/html; charset=utf-8','content-security-policy':`default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${callbackOrigin}; frame-ancestors 'none'; base-uri 'none'`}});
 const waiting=(ticket,code,callbackOrigin)=>page('Waiting for your computer',`<h1>Look at your computer</h1><p>A window there shows this code. Click Allow if it is the same.</p><p><b>${escapeHtml(code)}</b></p>`,callbackOrigin,`<meta http-equiv="refresh" content="1;url=/oauth/wait?ticket=${encodeURIComponent(ticket)}">`);
 
-export function createHandler({origin,secret,agentToken,store,catalog:given,approvals,waitMs=40000,buildInfo,queueOverride,extraRedirects}) {
+/**
+ * Most calls are answered at once, as JSON. Hosts and proxies want to see the head of a reply after 40 seconds at the latest, so a call
+ * that takes longer goes on as an event stream with a sign of life every ten seconds, and one call can wait for minutes.
+ */
+async function inTime(done,id,streams,ms){
+  if(!streams)return done;
+  let timer;const early=await Promise.race([done,new Promise(r=>{timer=setTimeout(r,ms);})]);clearTimeout(timer);if(early)return early;
+  const text=new TextEncoder();let beat;
+  return new Response(new ReadableStream({
+    start(c){
+      const put=t=>{try{c.enqueue(text.encode(t));}catch{clearInterval(beat);}};put(': working\n\n');beat=setInterval(()=>put(': working\n\n'),10000);
+      done.then(r=>r.text()).catch(()=>JSON.stringify({jsonrpc:'2.0',id:id??null,error:{code:-32603,message:'The reply was lost. Read it with commander_connector_receipt and the same callId.'}}))
+        .then(t=>{put('event: message\ndata: '+t+'\n\n');clearInterval(beat);try{c.close();}catch{}});
+    },cancel(){clearInterval(beat);}
+  }),{headers:{...headers,'content-type':'text/event-stream','cache-control':'no-store, no-transform'}});
+}
+export function createHandler({origin,secret,agentToken,store,catalog:given,approvals,waitMs=40000,streamAfterMs=15000,buildInfo,queueOverride,extraRedirects}) {
   const auth=createAuth({origin,secret,agentToken,store,extraRedirects});
   // A list that never changes, or a function that gives the newest one.
   const current=typeof given==='function'?given:()=>given;
@@ -107,8 +123,8 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
       });
       const transport=new WebStandardStreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
       await server.connect(transport);
-      try{return await transport.handleRequest(req,{parsedBody:parsed,authInfo:{token:'[authenticated]',clientId:identity.client_id,scopes:[SCOPE]}});}
-      finally{await server.close();}
+      const done=transport.handleRequest(req,{parsedBody:parsed,authInfo:{token:'[authenticated]',clientId:identity.client_id,scopes:[SCOPE]}}).finally(()=>server.close());
+      return await inTime(done,parsed?.id,/text\/event-stream/.test(req.headers.get('accept')??''),streamAfterMs);
     }catch(e){return json({error:'invalid_request'},400);}
   };
 }

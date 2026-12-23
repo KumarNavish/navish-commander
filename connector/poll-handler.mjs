@@ -5,10 +5,11 @@ export function createPoll({agentToken,store,waitMs=5000,delay=ms=>new Promise(r
     const [a,b]=await Promise.all([digest(req.headers.get('authorization')??''),digest('Bearer '+agentToken)]);
     let diff=0;for(let i=0;i<a.length;i++)diff|=a[i]^b[i];
     if(diff||req.method!=='GET')return new Response('Unauthorized',{status:401});
-    const until=Date.now()+waitMs;
+    // What the computer is already working on must not hide what is new, and is no reason to answer at once.
+    const until=Date.now()+waitMs,busy=new Set((new URL(req.url).searchParams.get('busy')??'').split(','));
     do {
       const listed=await store.list({prefix:'pending/'});
-      const jobs=await Promise.all(listed.blobs.slice(0,16).map(async x=>{
+      const jobs=await Promise.all(listed.blobs.filter(x=>!busy.has(x.key.slice('pending/'.length).slice(0,16))).slice(0,32).map(async x=>{
         const id=x.key.slice('pending/'.length);
         if(!/^[a-f0-9]{64}$/.test(id))return null;
         const [done,job]=await Promise.all([

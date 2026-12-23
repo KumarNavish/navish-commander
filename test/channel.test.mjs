@@ -197,7 +197,9 @@ test('channel agent advertises configurable maxInflight (>4) and executes concur
   }finally{shutdown.abort();await agent;}
 });
 
-test('real SQLite Durable Object and outbound agent reconcile duplicates, reconnect, failed workers and restart', {timeout:120000}, async(t)=>{
+// Commander runs from Node 22.16; wrangler, which imitates Cloudflare here and publishes the relay, wants 22.19.
+const [major,minor]=process.versions.node.split('.').map(Number),skip=major>22||minor>=19?false:'wrangler needs Node 22.19';
+test('real SQLite Durable Object and outbound agent reconcile duplicates, reconnect, failed workers and restart', {timeout:120000,skip}, async(t)=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'navish-channel-'));
   fs.mkdirSync(root+'/journal');
   const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));
@@ -349,7 +351,7 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
       assert.deepEqual(await http('/receipt',{id:input.id}),notice);
       let output='',offset=0;
       while(offset<700000){
-        const args={device:'local',sessionId:'large-output',offset,maxBytes:65536},name='commander_process_output';
+        const args={device:'local',sessionId:'large-output',offset,maxBytes:65536,wait_ms:500},name='commander_process_output';
         const r=await http('/invoke',{id:sha('large-read-'+offset),name,args,mutating:false,fingerprint:sha(canonical({name,args})),createdAt:Date.now(),expiresAt:Date.now()+60000});
         assert.equal(r.isError,false);const page=r.structuredContent.result;
         assert.ok(page.nextOffset>offset);output+=page.output;offset=page.nextOffset;

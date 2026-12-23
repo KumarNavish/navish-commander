@@ -355,7 +355,7 @@ function expression(value,label){
  * filter returns only matching lines, so a long log costs a few lines of reading.
  */
 export async function readProcessOutputWithWait(args,P){
-  const wait=integer(args.wait_ms,0,0,30000,'output wait');
+  const wait=integer(args.wait_ms,0,0,240000,'output wait'),began=Date.now();
   const until=args.until??'output';if(!['output','exit'].includes(until))throw new Error('until must be exit or output');
   const pattern=expression(args.pattern,'pattern'),filter=expression(args.filter,'filter');
   const deadline=Date.now()+wait;
@@ -367,7 +367,8 @@ export async function readProcessOutputWithWait(args,P){
       matched=pattern.test(readOutputWindow(result.outputFile,args.offset??-65536,1048576).output);
     }
     // A full page is waiting to be read, or the wanted text is there: more waiting would only cost time.
-    const full=result.nextOffset-result.offset>=(args.maxBytes??1048576)-3;
+    // Somebody who reads the end and waits for the end of the program wants the last page, not the first full one.
+    const full=!(until==='exit'&&args.offset<0)&&result.nextOffset-result.offset>=(args.maxBytes??1048576)-3;
     const enough=pattern?matched:full||until==='output'&&result.output.length>0;
     if(!wait||enough||result.state!=='running'||Date.now()>=deadline){
       if(filter){
@@ -379,7 +380,7 @@ export async function readProcessOutputWithWait(args,P){
       return pattern?{...result,matched}:result;
     }
     await pause(result.sessionId,Math.min(pollMs,Math.max(1,deadline-Date.now())));
-    if(pollMs<50)pollMs=Math.min(50,pollMs*2);
+    const slow=Date.now()-began>10000?250:50;if(pollMs<slow)pollMs=Math.min(slow,pollMs*2);
   }
 }
 

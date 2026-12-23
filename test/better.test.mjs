@@ -195,3 +195,17 @@ test('old receipts are scanned once per state folder, and a real running record 
   assert.equal(JSON.parse(fs.readFileSync(path.join(P.receiptsDir,'old.json'))).state,'uncertain');
   fs.rmSync(root,{recursive:true,force:true});
 });
+
+test('one call can wait for a long command, and shows how it ended',{timeout:110000},async()=>{
+  const l=await lab();
+  try{
+    const command='yes 0123456789 | head -c 50000; sleep 21; echo the end; exit 5',[a,b]=await Promise.all([l.text('start_process',{command,wait_ms:40000,maxBytes:300}),l.text('start_batch',{workers:[{id:'x',cwd:l.root,command:'sleep 21; echo batch end'}],wait_ms:40000})]);
+    const h=header(a);assert.equal(h.exitCode,5);assert.ok(h.seconds>=21&&h.seconds<26,String(h.seconds));assert.ok(a.endsWith('the end\n'));assert.ok(a.length<700,'only the end: '+a.length);
+    assert.match(b,/batch end/);assert.equal(header(b).state,'completed');
+    // Every reply comes before the way cuts it after 60 seconds, whatever wait was asked for.
+    await l.text('start_process',{command:'sleep 70',wait_ms:0,sessionId:'long'});const from=Date.now(),long=header(await l.read('process_output',{sessionId:'long',wait_ms:200000}));
+    assert.equal(long.state,'running');assert.match(long.note,/still running/);assert.ok(Date.now()-from>=49000&&Date.now()-from<53000,String(Date.now()-from));
+    await l.text('start_process',{command:'yes 0123456789 | head -c 50000; sleep 1.5; echo last',wait_ms:0,sessionId:'tail'});
+    assert.ok((await l.read('process_output',{sessionId:'tail',offset:-200,maxBytes:200})).endsWith('last\n'),'the end is read after the end');
+  }finally{await l.close();}
+});
