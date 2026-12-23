@@ -192,9 +192,10 @@ export function ego({createTaskSpace,useTaskSpace,listTaskSpaces},name='Commande
   let task=null,known=new Set();
   const wrap=page=>({page,cdp:(m,p={})=>page.cdp(m,p),events:async()=>await page.events()??[],dialog:(yes,text)=>yes?page.acceptDialog(text):page.dismissDialog(),close:()=>page.close()});
   const space=async()=>{
-    // What a crashed process of ours left behind.
-    for(const s of await listTaskSpaces())if(String(s.name??'').startsWith(name+' ')&&s.ownership!=='user'&&s.ownership!=='agentDelegatedToUser')await useTaskSpace(s.name).then(t=>t.finish({keep:[]})).catch(()=>{});
-    return createTaskSpace(`${name} ${new Date().toISOString().slice(5,19).replace('T',' ')}`);
+    // What a crashed process of ours left behind. The number in the name says whose it was; another version may still be at work.
+    const dead=n=>{const pid=Number(new RegExp(`^${name} .* \\((\\d+)\\)$`).exec(String(n??''))?.[1]);if(!pid)return false;try{process.kill(pid,0);return false;}catch(e){return e.code==='ESRCH';}};
+    for(const s of await listTaskSpaces())if(dead(s.name)&&s.ownership!=='user'&&s.ownership!=='agentDelegatedToUser')await useTaskSpace(s.name).then(t=>t.finish({keep:[]})).catch(()=>{});
+    return createTaskSpace(`${name} ${new Date().toISOString().slice(5,19).replace('T',' ')} (${process.pid})`);
   };
   return {
     async newTab(){let p;if(!task){task=await space();p=task.page('p1');}else p=await task.newPage();known.add(p.label);return wrap(p);},
