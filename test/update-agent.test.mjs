@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-import {spawnSync} from 'node:child_process';import {fileURLToPath,pathToFileURL} from 'node:url';
+import {spawn,spawnSync} from 'node:child_process';import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {cleanPath} from '../connector/update-agent.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
@@ -26,7 +26,7 @@ if(cmd==='bootstrap'){const x=fs.readFileSync(plist,'utf8'),l=x.match(/<key>Labe
  fs.writeFileSync(dir+'/'+l+'.pid',String(c.pid));c.unref();process.exit(0);}
 process.exit(1);
 `;
-async function scenario(t,{newWorks}){
+async function scenario(t,{newWorks,relay}){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'navish-update-'));t.after(()=>{for(const f of fs.readdirSync(home+'/launchd'))try{process.kill(-Number(fs.readFileSync(home+'/launchd/'+f)),'SIGKILL');}catch{}fs.rmSync(home,{recursive:true,force:true});});
   const base=home+'/.local/share/navish-chatgpt-connector',conf=home+'/.config/agent.json',state=home+'/state',label='io.navish.commander.test-'+process.pid; // never the name of a real service
   for(const d of [home+'/launchd',home+'/bin',home+'/.config',state,base+'/releases/old/connector',home+'/Library/LaunchAgents'])fs.mkdirSync(d,{recursive:true});
@@ -34,13 +34,16 @@ async function scenario(t,{newWorks}){
   fs.writeFileSync(home+'/bin/plutil',`#!/bin/sh\nprintf '%s\\n' "$PATH:/not/there"\n`,{mode:0o755});
   const agent=ok=>`import fs from 'node:fs';const c=JSON.parse(fs.readFileSync(process.argv[2]));process.stderr.write(JSON.stringify({event:'started',server:c.server})+'\\n');${ok?`process.stderr.write(JSON.stringify({event:'channel-ready'})+'\\n');`:''}setInterval(()=>{},1000);`;
   // A copy of this checkout whose agent only reports whether it connected.
+  // The relay answers with this number; the file changes it.
+  let channelOrigin;if(relay){fs.writeFileSync(home+'/relay',String(relay.status));const server=spawn(process.execPath,['-e',`require('http').createServer((q,r)=>{r.statusCode=Number(require('fs').readFileSync(${JSON.stringify(home+'/relay')},'utf8'));r.end('{}');}).listen(0,'127.0.0.1',function(){console.log(this.address().port);});`],{stdio:['ignore','pipe','inherit']});t.after(()=>server.kill());channelOrigin='http://127.0.0.1:'+String(await new Promise(r=>server.stdout.once('data',r))).trim();}
   const src=home+'/checkout';fs.mkdirSync(src);
   for(const n of ['src','runtime','connector','package.json','package-lock.json','netlify','netlify.toml'])fs.cpSync(root+n,src+'/'+n,{recursive:true});
   fs.symlinkSync(fs.realpathSync(root+'node_modules'),src+'/node_modules');
-  fs.writeFileSync(src+'/connector/agent.mjs',agent(newWorks));
+  fs.writeFileSync(src+'/connector/agent.mjs',relay?`import fs from 'node:fs';process.stderr.write('{"event":"local-server-ready"}\\n');if(${newWorks}&&fs.readFileSync(${JSON.stringify(home+'/relay')},'utf8')==='200')process.stderr.write('{"event":"channel-ready"}\\n');setInterval(()=>{},1000);`:agent(newWorks));
+  if(relay)fs.writeFileSync(src+'/connector/publish.mjs',`import fs from 'node:fs';if(process.env.NAVISH_UPDATER!=='1')process.exit(9);${relay.repairs?`fs.writeFileSync(${JSON.stringify(home+'/relay')},'200');`:'process.exit(3);'}`);
   fs.writeFileSync(base+'/releases/old/connector/agent.mjs',agent(true));
   const plist=`${home}/Library/LaunchAgents/${label}.plist`,oldServer=base+'/releases/old/src/server.mjs';
-  fs.writeFileSync(conf,JSON.stringify({server:oldServer,stateDir:state,agentToken:'keep-me'}));
+  fs.writeFileSync(conf,JSON.stringify({server:oldServer,stateDir:state,agentToken:'keep-me',...(channelOrigin?{channelOrigin}:{})}));
   fs.writeFileSync(plist,`<plist><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array><string>${process.execPath}</string><string>${base}/releases/old/connector/agent.mjs</string><string>${conf}</string></array><key>StandardErrorPath</key><string>${state}/stderr.log</string></dict></plist>`);
   fs.writeFileSync(base+'/installation.json',JSON.stringify({release:base+'/releases/old'}));
   fs.writeFileSync(home+'/mac.mjs',`Object.defineProperty(process,'platform',{value:'darwin'});`);
@@ -67,4 +70,17 @@ test('an update that does not connect goes back to the previous connector by its
   assert.equal(s.config.server,s.oldServer);assert.equal(s.config.agentToken,'keep-me');assert.equal(s.plist,s.before);
   assert.ok(!fs.existsSync(s.base+'/current'));
   assert.ok(s.log.trimEnd().endsWith('{"event":"channel-ready"}'));
+});
+test('a broken relay gets its new code first, because it cannot accept any connector before',async t=>{
+  const s=await scenario(t,{newWorks:true,relay:{status:500,repairs:true}});
+  assert.equal(s.result.state,'updated',JSON.stringify(s.result));assert.equal(s.result.hosted,'published');assert.equal(s.result.relay,undefined);assert.ok(s.alive);
+});
+test('when the relay stays broken, going back would not help: the new version stays and says why',async t=>{
+  const s=await scenario(t,{newWorks:true,relay:{status:500}});
+  assert.equal(s.result.state,'updated',JSON.stringify(s.result));assert.equal(s.result.relay,'broken');assert.match(s.result.hosted,/sign-in has expired/);assert.ok(s.alive);
+  assert.equal(s.config.server,s.started.release+'/src/server.mjs');
+});
+test('a new version that does not connect to a relay that works is not kept, and nothing is published',async t=>{
+  const s=await scenario(t,{newWorks:false,relay:{status:200,repairs:true}});
+  assert.equal(s.result.state,'rolled-back',JSON.stringify(s.result));assert.equal(s.result.hosted,undefined);assert.equal(s.config.server,s.oldServer);
 });

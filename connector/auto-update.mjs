@@ -35,13 +35,16 @@ async function main(){
     await hosted(next);
   }finally{fs.rmSync(lock,{recursive:true,force:true});}
 }
-/** The hosted code changes rarely. It goes out only when it differs from what is online, and never opens a sign-in by itself. */
+/** Publishes the hosted code of a checkout. It never opens a sign-in by itself. */
+export function publishHosted(root){
+  const r=run(process.execPath,[path.join(root,'connector/publish.mjs')],{cwd:root,timeout:420000});
+  return r.status===0?'published':r.status===3?'needs navish-publish: the Cloudflare sign-in has expired':'failed: '+String(r.stderr).slice(-300);
+}
+/** The hosted code changes rarely. It goes out only when it differs from what is online. A relay that is broken gets it as well. */
 async function hosted(s){
   let config;try{config=JSON.parse(fs.readFileSync(path.join(home,'.config/navish-chatgpt-connector/agent.json')));}catch{return;}if(!config.channelOrigin)return;
-  const {connectorDigest}=await import(path.join(repo,'connector/source-digest.mjs')),want=connectorDigest(),online=await fetch(config.channelOrigin+'/health',{signal:AbortSignal.timeout(10000)}).then(r=>r.json()).catch(()=>null);
+  const {connectorDigest}=await import(path.join(repo,'connector/source-digest.mjs')),want=connectorDigest(),online=await fetch(config.channelOrigin+'/health',{signal:AbortSignal.timeout(10000)}).then(r=>r.ok?r.json():r.status>=500?{}:null).catch(()=>null);
   if(!online||online.connector?.sourceSha256===want)return;
-  const who=run(process.execPath,[path.join(repo,'node_modules/wrangler/bin/wrangler.js'),'whoami'],{env:{...process.env,WRANGLER_SEND_METRICS:'false',CI:'1'}});
-  if(who.status!==0||/not logged in|not authenticated/i.test(who.stdout+who.stderr)){save({...s,hosted:'needs navish-publish: the Cloudflare sign-in has expired'});say({state:'hosted-not-published',why:'the Cloudflare sign-in has expired; run navish-publish once'});return;}
-  const r=run(process.execPath,[path.join(repo,'connector/publish.mjs')],{timeout:600000});save({...s,hosted:r.status===0?'published':'failed: '+String(r.stderr).slice(-300)});say({state:r.status===0?'hosted-published':'hosted-not-published'});
+  const done=publishHosted(repo);save({...s,hosted:done});say({state:done==='published'?'hosted-published':'hosted-not-published',...(done==='published'?{}:{why:done})});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))await main();
