@@ -23,14 +23,14 @@ struct Policy {
   static var none = ["com.citrix"], look: [String] = [], allow: [String] = [], words: [String] = []
   // In the programs and pages of AI agents one kind of button is left out: the one that answers an agent's own permission question.
   static let agents = ["com.anthropic", "com.openai", "com.t3tools", "com.google.antigravity"], agentPages = ["claude.ai", "claude.com", "chatgpt.com", "openai.com", "anthropic.com"]
-  // What the owner can switch on in computer.json: ask = "chat" or "mac" (stop before sending, paying, deleting), hideSecrets, block, lookOnly, blockWords.
+  // What the owner can switch on in computer.json: ask = "chat" (stop before sending, paying, deleting), hideSecrets, block, lookOnly, blockWords.
   static var ask = "never", hideSecrets = false
   private static var needles: [[UInt8]] = []
   static func load(_ path: String) {
     guard let d = FileManager.default.contents(atPath: path), let j = try? JSONSerialization.jsonObject(with: d) as? J else { return }
     none += (j["block"] as? [String] ?? []).map { $0.lowercased() }; look += (j["lookOnly"] as? [String] ?? []).map { $0.lowercased() }
     allow = (j["allow"] as? [String] ?? []).map { $0.lowercased() }; words = j["blockWords"] as? [String] ?? []; needles = words.map { bytes($0) }.filter { !$0.isEmpty }
-    if let a = j["ask"] as? String, ["chat", "mac"].contains(a) { ask = a }; hideSecrets = j["hideSecrets"] as? Bool ?? false
+    if j["ask"] as? String == "chat" { ask = "chat" }; hideSecrets = j["hideSecrets"] as? Bool ?? false
   }
   /// Letters, digits and points only, in one form: spaces, hyphens, invisible marks, accents and look-alike letters do not hide a word.
   static func bytes(_ s: String) -> [UInt8] {
@@ -535,38 +535,6 @@ final class Sign: NSObject {
 }
 let sign = Sign()
 
-/// The owner's yes, asked for on this Mac. Only a click of the real mouse or trackpad counts: a click that a program makes carries the number of that program.
-final class Ask: NSObject {
-  private let turn = NSLock(); private var panel: NSPanel?, answer = "", done = DispatchSemaphore(value: 0), shown = 0.0
-  func ask(_ app: String, _ window: String, _ what: String, _ times: Int, _ timeout: Double) -> String {
-    let locked = (CGSessionCopyCurrentDictionary() as? J)?["CGSSessionScreenIsLocked"] as? Bool ?? false
-    guard timeout >= 1, !locked, userIdle() < 90 else { return "away" }
-    let end = now() + timeout; guard turn.lock(before: Date(timeIntervalSinceNow: timeout)) else { return "none" }; defer { turn.unlock() }
-    answer = "none"; done = DispatchSemaphore(value: 0)
-    DispatchQueue.main.async { self.open(app, window, what, times) }
-    _ = done.wait(timeout: .now() + max(0.1, end - now())); let a = answer
-    DispatchQueue.main.async { self.panel?.close(); self.panel = nil }
-    return a
-  }
-  private func open(_ app: String, _ window: String, _ what: String, _ times: Int) {
-    let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 132), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-    p.title = "Commander asks"; p.level = .statusBar; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; p.hidesOnDeactivate = false; p.becomesKeyOnlyIfNeeded = true; p.isReleasedWhenClosed = false; p.sharingType = .none
-    let t = NSTextField(wrappingLabelWithString: "An agent wants to use \(what) in \(app)\(times > 1 ? ", up to \(times) times" : "")."); t.font = .systemFont(ofSize: 13, weight: .semibold); t.frame = NSRect(x: 16, y: 74, width: 368, height: 48); t.maximumNumberOfLines = 3
-    let w = NSTextField(labelWithString: window.isEmpty ? "Without an answer nothing happens." : "Window: \(window)"); w.font = .systemFont(ofSize: 11); w.textColor = .secondaryLabelColor; w.lineBreakMode = .byTruncatingTail; w.frame = NSRect(x: 16, y: 52, width: 368, height: 16)
-    let v = p.contentView!; v.addSubview(t); v.addSubview(w)
-    for (k, (s, a)) in [("Don't allow", #selector(no)), (times > 1 ? "Allow for this run" : "Allow once", #selector(yes))].enumerated() { let b = NSButton(title: s, target: self, action: a); b.frame = NSRect(x: k == 0 ? 110 : 244, y: 10, width: 140, height: 30); b.refusesFirstResponder = true; v.addSubview(b) }
-    if let s = NSScreen.main { p.setFrameTopLeftPoint(NSPoint(x: s.visibleFrame.maxX - 416, y: s.visibleFrame.maxY - 12)) }
-    shown = now(); panel = p; p.orderFrontRegardless()
-  }
-  private func real() -> Bool {
-    guard now() - shown > 0.7, let e = NSApp.currentEvent, e.type == .leftMouseUp, let c = e.cgEvent else { return false }     // Not before it could be read.
-    return c.getIntegerValueField(.eventSourceUnixProcessID) == 0 && c.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
-  }
-  @objc private func yes() { if real() { answer = "yes"; done.signal() } }
-  @objc private func no() { if real() { answer = "no"; done.signal() } }
-}
-let ask = Ask()
-
 // MARK: one app, one agent at a time
 final class Locks {
   private let c = NSCondition(); private var owner: [Int: Int] = [:]
@@ -593,8 +561,6 @@ func handle(_ q: J, _ s: Session) throws -> J {
     sign.show("Commander: " + ((try? running(pid).localizedName) ?? "working")); return ["ask": Policy.ask]
   case "told": refs.told(q["refs"] as? [Int] ?? []); return [:]
   case "rows": let e = try refs.get(q["ref"] as? Int ?? 0); try allowed(pidOf(e), write: false); return rowsOf(e, (q["budgetMs"] as? Double ?? 5000) / 1000)
-  case "approve": let a = try running(pid); try allowed(pid, write: true); let w = windows(pid).first.flatMap { str(attr($0, "AXTitle")) } ?? ""
-    return ["answer": ask.ask(a.localizedName ?? "an app", Policy.blockedText(w) ? "" : w, q["what"] as? String ?? "a button", q["times"] as? Int ?? 1, (q["timeoutMs"] as? Double ?? 0) / 1000)]
   case "end": front.ask(0); locks.free(s.id); return [:]
   case "apps":
     return ["idle": userIdle(), "apps": NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && Policy.access($0) != "none" }.map { a -> J in

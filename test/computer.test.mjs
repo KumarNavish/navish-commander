@@ -22,7 +22,7 @@ test('set is safe to repeat: a box that is already on stays on',async()=>{
 });
 test('agents have full access: nothing asks unless the owner switched it on',async()=>{
   const l=await lab();try{
-    const r=await l.run([{do:'click',on:'Delete account'},{do:'set',on:'Password',to:'four'},{do:'key',on:'cmd+w'}]);assert.equal(l.state.deleted,1);assert.notEqual(r.head.code,'NEEDS_APPROVAL');assert.equal(l.state.asked,undefined);
+    const r=await l.run([{do:'click',on:'Delete account'},{do:'set',on:'Password',to:'four'},{do:'key',on:'cmd+w'}]);assert.equal(l.state.deleted,1);assert.notEqual(r.head.code,'NEEDS_APPROVAL');
   }finally{await l.end();}
 });
 test('with ask in computer.json, risky buttons stop and wait for the word of the owner',async()=>{
@@ -121,10 +121,8 @@ test('agents reach it through the server; act is recorded once per callId',async
     const bad=await c.callTool({name:'commander_computer_act',arguments:{callId:'t2',app:'Terminal',steps:[{do:'click',on:'x'}]}});assert.equal(bad.isError,true);assert.match(bad.content[0].text,/read but not operated/);
   }finally{await c.close();await l.end();}
 });
-test('OK is judged by the dialog around it, and the owner can answer on the Mac',async()=>{
+test('OK is judged by the dialog around it',()=>{
   assert.ok(risky('OK','button',['Delete 5 files?']));assert.ok(!risky('OK','button',['Saved']));assert.ok(risky('Weiter','button',['Das Konto wird unwiderruflich gelöscht']));assert.ok(!risky('Cancel','button',['Delete 5 files?']));
-  const l=await lab();try{l.state.ask='mac';l.state.answer='yes';let r=await l.run([{do:'click',on:'Delete account'}]);assert.equal(r.head.state,'done');assert.match(r.text,/the owner allowed it on the Mac/);assert.match(l.state.asked.what,/Delete account/);
-    l.state.answer='no';assert.equal((await l.run([{do:'click',on:'Delete account',approved:true}])).head.code,'DENIED_BY_OWNER','what the agent claims does not count here');assert.equal(l.state.deleted,1);}finally{await l.end();}
 });
 test('keys: Return sends in chats and web texts, not in an editor or a search',()=>{
   const area={role:'AXTextArea'};assert.ok(riskyKey('return',[],{...area,web:true}));assert.ok(riskyKey('return',[],area,'com.tinyspeck.slackmacgap'));assert.ok(!riskyKey('return',[],area,'com.apple.TextEdit'));assert.ok(!riskyKey('return',['shift'],{...area,web:true}));

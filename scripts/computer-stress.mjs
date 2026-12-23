@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Stress test of computer use on a real Mac with the practice app as witness. Everything runs in the background, with its own temporary state.
- *   node scripts/computer-stress.mjs [restless] [open] [safety] [parallel] [long] [approval]
- * open: agents have full access, as installed. safety and approval: what the owner can switch on in computer.json.
+ *   node scripts/computer-stress.mjs [restless] [open] [safety] [parallel] [long]
+ * open: agents have full access, as installed. safety: what the owner can switch on in computer.json.
  */
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';import {spawn,spawnSync} from 'node:child_process';import {setTimeout as sleep} from 'node:timers/promises';
 if(process.platform!=='darwin'){console.log('This test needs a Mac.');process.exit(0);}
@@ -60,13 +60,6 @@ try{
     r=await a.act(steps,{callId:'crash',each,timeout_ms:2500});const w=JSON.parse(fs.readFileSync(path.join(P.stateRoot,'computer-runs',r.head.run,'worker.json')));process.kill(w.pid,'SIGKILL');await sleep(100);
     r=await act({run:r.head.run},P);assert.equal(r.head.state,'interrupted');const run=r.head.run;r=await act({run,resume:true},P);while(r.head.state==='running')r=await act({run},P);
     const opened=a.what('open').slice(N);say('long',`killed in the middle, then resumed: ${r.head.ok} done, ${r.head.notOk} uncertain, opened ${opened.length} times for ${N} records`);assert.ok(opened.length<=N&&opened.length>=N-1);a.quit();
-  }
-  if(on('approval')){
-    await start({ask:'mac'});const a=await app();const [r]=await Promise.all([a.act([{do:'click',on:'Delete account'}],{timeout_ms:6000}),(async()=>{await sleep(2500);say('approval',spawnSync('swift',['-e',`import AppKit
-let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
-let w = all.first { ($0["kCGWindowOwnerPID"] as? Int) == ${helper.pid} && (($0["kCGWindowBounds"] as! [String: Any])["Height"] as! Double) > 100 }
-print(w == nil ? "no window was shown (the owner is away or the screen is locked)" : "the window was shown")`],{encoding:'utf8',timeout:20000}).stdout.trim());})()]);
-    const yes=/the owner allowed it/.test(r.text);say('approval',r.head.state,r.head.code??'',`after ${r.head.ms} ms; the owner clicked Allow: ${yes}; deleted: ${a.what('DELETED').length}`);assert.equal(a.what('DELETED').length,yes?1:0);a.quit();
   }
   console.log('done');
 }finally{spawnSync('pkill',['-f',path.join(dir,'Practice.app')]);helper.kill();await sleep(200);fs.rmSync(dir,{recursive:true,force:true});}

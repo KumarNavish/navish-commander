@@ -254,15 +254,8 @@ class Run{
   /** The words around a button in a dialog: "OK" below "Delete 5 files?" deletes. */
   around(i){const box=i?.scope?.filter(s=>s.kind==='dialog').at(-1);return box?[box.name,...this.items.filter(x=>x.scope.includes(box)&&(x.kind==='text'||x.kind==='heading')).map(x=>x.name)]:[];}
   async guard(name,kind,s,i){if(risky(name,kind,this.around(i)))await this.permit(s,`"${one(name)}"`,'can reach other people, cost money, delete something, grant a right or bind the owner');}
-  /** The owner's word. At the Mac a small window asks directly: only a real click counts there. Otherwise the agent has to ask in the chat. */
-  async permit(s,what,why){
-    if(!this.mode||this.mode==='never')return;                                // The owner gives full access unless they switched the questions on.
-    if(this.batchYes?.has(what)||s.approved&&this.mode!=='mac')return;
-    const r=await this.h.ask('approve',{pid:this.pid,what:one(what).slice(0,120),times:this.times??1,timeoutMs:Math.max(0,Math.min(10000,this.left()-1500))}).catch(()=>({answer:'none'}));
-    if(r.answer==='yes'){this.allowed=true;if(this.times>1)(this.batchYes??=new Set()).add(what);return;}
-    if(r.answer==='no')throw fail('DENIED_BY_OWNER',`the owner said no to ${what} on the Mac`);
-    throw fail('NEEDS_APPROVAL',`${what} ${why}. ${this.mode==='mac'?'The owner has to allow it on the Mac; try again when they are there':'Ask the owner about exactly this. After a yes, send this step again with approved: true'}`,{what:one(what)});
-  }
+  /** The owner gives full access. Only if they set ask: "chat" in computer.json, such a step waits for their word. */
+  permit(s,what,why){if(this.mode==='chat'&&!s.approved)throw fail('NEEDS_APPROVAL',`${what} ${why}. Ask the owner about exactly this. After a yes, send this step again with approved: true`,{what:one(what)});}
   /** Every row of a table, also those out of view, as lines with tabs. */
   async table(s,o){
     const want=plain(one(s.on).replace(/^table\b\s*/i,''));let t;
@@ -413,7 +406,7 @@ export async function act(args,P,config={}){
 export async function perform(plan,P,{deadline=Infinity,note,from=0,failed=0,stopped=()=>false}={}){
   const started=Date.now(),h=await Hands.open(P),list=plan.each??[null],run=new Run(h,Math.min(deadline,started+(plan.limitMs??(note?60000:20000)))),limit=()=>Date.now()+(plan.limitMs??60000);
   let {app}=plan,first=plan.steps,done=[],error=null,at=-1,before=[],steps=first,k=from,step;
-  run.P=P;run.window=plan.window;run.dialogs=plan.dialogs;run.times=list.length-from;
+  run.P=P;run.window=plan.window;run.dialogs=plan.dialogs;
   try{
     const b=await h.ask('begin');run.mode=b.ask;
     if(app){if(!await run.use(app)){if(first[0].do!=='open')first=[{do:'open',app},...first];}else before=await run.see();}
@@ -428,7 +421,7 @@ export async function perform(plan,P,{deadline=Infinity,note,from=0,failed=0,sto
         try{
           if(s.do==='wait')await run.giveBack();                             // Waiting needs nobody's screen.
           const r=await run.step(s);if(!before.length&&s.do==='open')before=run.items;if(s.do==='read')run.reads.push(r??'');
-          done.push(`${n+1} ${r===null?'skipped, not there':'ok'} ${short(s)}${r&&r!=='background'?': '+r:''}${run.allowed?' (the owner allowed it on the Mac)':''}${run.answered?.length?` (answered the dialog ${run.answered.join(', ')})`:''} ${Date.now()-t}ms`);run.allowed=false;run.answered=null;
+          done.push(`${n+1} ${r===null?'skipped, not there':'ok'} ${short(s)}${r&&r!=='background'?': '+r:''}${run.answered?.length?` (answered the dialog ${run.answered.join(', ')})`:''} ${Date.now()-t}ms`);run.answered=null;
           if(s.do!=='wait'&&s.do!=='read'&&r!==null){const fast=s.do==='set'&&steps[n+1]?.do==='set';await run.change(n===steps.length-1?(note?80:450):fast?50:160);}
         }catch(e){if(!e.code)throw e;error=e;at=n;break;}
       }
@@ -437,7 +430,7 @@ export async function perform(plan,P,{deadline=Infinity,note,from=0,failed=0,sto
       if(note){
         // Nothing of this record was done yet if its first step could not even begin.
         note({end:k,state:error?'failed':'ok',ms:Date.now()-t0,...(run.reads.length?{read:run.reads}:{}),...(error?{step,why:error.message,code:error.code}:{})});
-        const go=error&&plan.onFail==='next'&&!/^(STOPPED_BY_OWNER|PAUSED_BY_OWNER|DENIED_BY_OWNER|NEEDS_APPROVAL|HELPER_GONE|APP_NOT_RUNNING|APP_BLOCKED|APP_LOOK_ONLY|OUT_OF_TIME)$/.test(error.code);
+        const go=error&&plan.onFail==='next'&&!/^(STOPPED_BY_OWNER|PAUSED_BY_OWNER|NEEDS_APPROVAL|HELPER_GONE|APP_NOT_RUNNING|APP_BLOCKED|APP_LOOK_ONLY|OUT_OF_TIME)$/.test(error.code);
         if(error)failed++;if(go){error=null;if(failed>=10&&failed>(k-from+1)*0.5){error=fail('TOO_MANY_FAILURES',`${failed} records failed; the steps do not fit`);break;}}
       }
       if(error)break;
