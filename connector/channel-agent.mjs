@@ -6,7 +6,7 @@ import {boundResultEnvelopeWithJson} from './result-envelope.mjs';
 export const DEFAULT_CHANNEL_MAX_INFLIGHT=16;
 export const MAX_CHANNEL_INFLIGHT_LIMIT=24;
 
-export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,present,WebSocketImpl=WebSocket,log=console.error}) {
+export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,present,catalog,approve,WebSocketImpl=WebSocket,log=console.error}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');
   const concurrency=Number.isInteger(maxInflight)?Math.min(Math.max(1,maxInflight),MAX_CHANNEL_INFLIGHT_LIMIT):DEFAULT_CHANNEL_MAX_INFLIGHT;
   let backoff=1000;
@@ -60,7 +60,7 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,ma
         const onOpen=()=>{
           if(settled)return;
           opened=true;lastSeen=Date.now();
-          try{ws.send(JSON.stringify({type:'ready',maxInflight:concurrency}));}catch{disconnect();}
+          try{ws.send(JSON.stringify({type:'ready',maxInflight:concurrency,...(approve?{asks:true}:{})}));}catch{disconnect();}
         };
         const onMessage=event=>{
           if(settled)return;
@@ -68,10 +68,15 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,ma
           let message;
           try{message=JSON.parse(event.data);}catch{disconnect();return;}
           if(message?.type==='ready'){
-            if(!ready){ready=true;log(JSON.stringify({event:'channel-ready',maxInflight:concurrency}));}
+            if(!ready){ready=true;log(JSON.stringify({event:'channel-ready',maxInflight:concurrency}));
+              // The hosted side takes its tool list from this computer, so an update here is an update everywhere. An older hosted side does not know this message and must not get it.
+              if(message.takesCatalog&&catalog)Promise.resolve().then(catalog).then(async c=>{const m=await encodeChannelMessage({type:'catalog',catalog:c});if(!settled&&ws.readyState===1)ws.send(m);}).catch(e=>log(JSON.stringify({event:'catalog-not-sent',code:e.message})));}
             backoff=1000;
             return;
           }
+          // A program wants to connect. Only the owner answers, in a window on this computer.
+          if(message?.type==='approve'){if(approve)Promise.resolve().then(()=>approve(message)).catch(()=>'unanswered').then(answer=>{log(JSON.stringify({event:'connection-'+answer,client:String(message.client).slice(0,80)}));if(!settled&&ws.readyState===1)ws.send(JSON.stringify({type:'approval',id:message.id,answer}));});return;}
+          if(message?.type==='catalog'){log(JSON.stringify({event:'catalog-live',version:message.version,tools:message.tools}));return;}
           if(message?.type==='ack'){acks.get(message.id)?.resolve();return;}
           if(message?.type!=='job'||stopped())return;
           const job=message.job;

@@ -20,13 +20,13 @@ class Store {
   async delete(k){this.data.delete(k);}
   async list({prefix}){return {blobs:[...this.data.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key}))};}
 }
-function lab(){const store=new Store(),origin='https://commander.example',secret=crypto.randomBytes(32).toString('hex'),password=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex');return {store,origin,secret,password,ownerPasswordHash:sha(password),agentToken,catalog};}
+function lab(){const store=new Store(),origin='https://commander.example',secret=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex');return {store,origin,secret,agentToken,catalog};}
 async function login(c,callback='https://chatgpt.com/connector_platform_oauth_redirect',legacy=false){
   const a=createAuth(c),client=a.register({redirect_uris:[callback],token_endpoint_auth_method:'none'});
   const verifier=crypto.randomBytes(40).toString('base64url');
   const params={client_id:client.client_id,redirect_uri:client.redirect_uris[0],response_type:'code',resource:c.origin+'/mcp',scope:'commander',state:'state',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
   if(legacy){delete params.scope;delete params.resource;}
-  const context=a.authorize(params),redirect=new URL(a.consent(context,c.password));
+  const context=a.authorize(params),redirect=new URL(a.consent(context));
   const exchange={grant_type:'authorization_code',resource:params.resource,client_id:client.client_id,redirect_uri:params.redirect_uri,code:redirect.searchParams.get('code'),code_verifier:verifier};
   const token=await a.token(exchange);return {a,params,context,exchange,token,redirect};
 }
@@ -71,7 +71,7 @@ test('private connector OAuth binds owner, PKCE, redirect, resource and one-time
   assert.equal(r.a.access('Bearer '+r.token.access_token).sub,'owner');
   assert.throws(()=>r.a.authorize({...r.params,code_challenge_method:'plain'}));
   assert.throws(()=>r.a.authorize({...r.params,resource:'https://other.example/mcp'}));
-  assert.throws(()=>r.a.consent(r.context,'incorrect'));
+  assert.throws(()=>r.a.consent(r.context+'x'));assert.throws(()=>r.a.consent(r.exchange.code));assert.throws(()=>r.a.ticketed(r.context));
   assert.throws(()=>r.a.register({redirect_uris:['https://other.example/callback']}));
   await assert.rejects(r.a.token({...r.exchange,code_verifier:'x'.repeat(60)}));
   await assert.rejects(r.a.token(r.exchange),/CODE_ALREADY_USED/);
@@ -109,19 +109,29 @@ test('HTTP MCP enforces auth while supporting actual SDK initialization and cata
     assert.equal(reconciled.structuredContent.operationId,lost.structuredContent.operationId);
   }finally{await client.close();}
 });
-test('browser consent preserves same-origin form POSTs and rejects absent or foreign origins',async()=>{
-  const c=lab(),r=await login(c),handle=createHandler(c);
+test('a connection needs a yes on the computer of the owner, once, and no password',async()=>{
+  let answer='waiting',asked=[];const approvals={ask:async q=>{asked.push(q);return {state:'waiting',id:'q'+asked.length};},state:async()=>({state:answer})};
+  const c={...lab(),approvals},r=await login(c),handle=createHandler(c);
   const page=await handle(new Request(c.origin+'/oauth/authorize?'+new URLSearchParams(r.params)));
   assert.equal(page.status,200);
   assert.equal(page.headers.get('referrer-policy'),'same-origin');
   assert.match(page.headers.get('content-security-policy'),/form-action 'self' https:\/\/chatgpt.com;/);
   const request=origin=>new Request(c.origin+'/oauth/authorize',{method:'POST',
     headers:origin?{origin,'content-type':'application/x-www-form-urlencoded'}:{},
-    body:new URLSearchParams({context:r.context,password:c.password})});
+    body:new URLSearchParams({context:r.context})});
   for(const origin of [undefined,'null','https://other.example'])
     assert.equal((await handle(request(origin))).status,403);
-  const accepted=await handle(request(c.origin));
+  assert.equal(asked.length,0,'a foreign page cannot even make the computer ask');assert.doesNotMatch(await page.text(),/type="password"/);
+  const ask=async()=>{const w=await handle(request(c.origin)),t=await w.text();assert.equal(w.status,200);assert.ok(t.includes(`<b>${asked.at(-1).code}</b>`),'the page shows the code of the window');return c.origin+/url=([^"]+)"/.exec(t)[1];};
+  const see=async u=>handle(new Request(u));let wait=await ask();assert.equal(asked[0].client,'ChatGPT');assert.match(asked[0].code,/^[A-Z0-9]{4}$/);
+  assert.equal((await see(wait)).status,200,'nothing happens before the answer');
+  for(const no of ['denied','unanswered','unknown']){answer=no;const n=await see(wait);assert.equal(n.status,200);assert.equal(n.headers.get('location'),null);assert.match(await n.text(),/Not connected/);}
+  answer='allowed';assert.equal((await see(wait.replace(/.{3}$/,'AAA'))).status,400,'a ticket cannot be made up');
+  const accepted=await see(wait);
   assert.equal(accepted.status,303);
+  assert.equal((await see(wait)).headers.get('location'),null,'one yes connects once');
+  for(const state of ['offline','busy','paused','old']){const h=createHandler({...c,approvals:{...approvals,ask:async()=>({state})}});assert.match(await (await h(request(c.origin))).text(),/Not connected/);}
+  assert.match(await (await createHandler(lab())(new Request(c.origin+'/oauth/authorize',{method:'GET'}))).text(),/invalid_request/);
   assert.equal(new URL(accepted.headers.get('location')).origin,'https://chatgpt.com');
 });
 test('concurrent duplicate publication shares one durable request and rejects changed intent',async()=>{
@@ -243,12 +253,12 @@ test('private setup never prints credentials and refuses an existing installatio
   try{
     const run=()=>spawnSync(process.execPath,['connector/setup.mjs','https://commander.example',dir],{encoding:'utf8'});
     const first=run();assert.equal(first.status,0);
-    const owner=JSON.parse(fs.readFileSync(dir+'/owner.json'));
-    assert.equal((fs.statSync(dir+'/owner.json').mode&0o777),0o600);
+    const own=JSON.parse(fs.readFileSync(dir+'/agent.json'));
+    assert.equal((fs.statSync(dir+'/agent.json').mode&0o777),0o600);assert.ok(!fs.existsSync(dir+'/owner.json'),'there is no password');
     assert.equal((fs.statSync(dir).mode&0o777),0o700);
-    assert.equal(first.stdout.includes(owner.password),false);
+    assert.equal(first.stdout.includes(own.agentToken),false);
     assert.notEqual(run().status,0);
-    assert.equal(JSON.parse(fs.readFileSync(dir+'/owner.json')).password,owner.password);
+    assert.equal(JSON.parse(fs.readFileSync(dir+'/agent.json')).agentToken,own.agentToken);
     const channelDir=root+'/channel',channel=spawnSync(process.execPath,['connector/setup.mjs','https://channel.example',channelDir,'--channel'],{encoding:'utf8'});
     assert.equal(channel.status,0);
     const secret=JSON.parse(fs.readFileSync(channelDir+'/channel-secrets.json')),agent=JSON.parse(fs.readFileSync(channelDir+'/agent.json'));

@@ -1,6 +1,6 @@
 # Computer use
 
-Any agent that is connected to Commander can operate Mac apps, and web pages in them. It needs no special model and no picture stream.
+Any agent that is connected to Commander can operate websites and Mac apps. It needs no special model and no picture stream.
 
 ## Why it is quick
 
@@ -11,14 +11,38 @@ A usual agent looks at a picture, does one action, and looks again. Each round c
 - **Waiting is driven by events.** macOS tells the helper when an app changes. Nothing sleeps for a fixed time.
 - **A task that repeats is one short call.** `save` stores the steps as a flow for all agents. `{{name}}` marks a value.
 
-```json
-{"app": "Practice", "steps": [
-  {"do": "set", "on": "Name", "to": "Zoë"},
-  {"do": "set", "on": "Country", "to": "Switzerland"},
-  {"do": "click", "on": "Save"},
-  {"do": "click", "on": "Keep"},
-  {"do": "wait", "on": "Profile saved"}]}
+Steps are plain lines. An agent writes them in about half the time that it needs for objects:
+
 ```
+Name = Zoë
+Country = Switzerland
+Newsletter = on
+click Save
+click Keep
+wait Profile saved
+```
+
+`Field = value` sets a field, choice, checkbox, slider or file. `Field += text` adds text. `in "…"` names the row, card, dialog or section: `click Choose in "10:03"`. `try click Accept all` goes on if it is not there. Also: `wait gone Loading`, `read table`, `key cmd+s`, `open <address>`, `open back`, `hover X`, `drag A -> B`, `menu File > Export`. Objects (`{"do": "set", "on": "Name", "to": "Zoë"}`) work as before and allow `timeout_ms` and others.
+
+## Websites
+
+`app` can be an address: `"https://www.sbb.ch/en"`. The page opens in ego lite, the browser that the owner keeps for agents, with the owner's sign-ins. `"web"` is the page opened last, `"web sbb.ch"` a certain one, and `window` gives a page a name of its own, so that several agents can work on the same site. The page never comes to the front and does not need to be visible.
+
+This way does not go through the screen or macOS at all. A small script runs inside the page, in a world of its own that the page cannot see. One look or one step takes some milliseconds instead of some hundred:
+
+- **Check and click are one piece of work.** The script compares the element and the row around it with what the look saw, and presses it, before anything else in the page can run.
+- **It waits for what the click set off.** A new page on its way, the requests that the click started, and the drawing after them; then it goes on at once. Four clicks on *Next* go through four pages, also on a slow server.
+- **What is covered is not pressed.** A person could not press it either. The reply says what is in front.
+- **Lists that websites draw themselves, live suggestions, shadow parts, frames of the same site, files, dialogs of the browser, new tabs and downloads** need no special steps. If a suggestion is exactly the text, it is chosen; otherwise the reply says what is offered.
+- With `each`, every record begins on a fresh page, and `parallel` lets up to six pages work at once.
+
+To operate the owner's own windows of a browser, name the browser as app.
+
+| Example | Result |
+|---|---|
+| `{"app": "https://www.sbb.ch/en", "steps": "From = Basel SBB\nTo = Zürich HB"}` | The next connections with times and prices, 1.6 s from the empty browser to the answer (one run on 23 December 2026) |
+
+## Steps
 
 | Step | Meaning |
 |---|---|
@@ -26,7 +50,7 @@ A usual agent looks at a picture, does one action, and looks again. Each round c
 | `click`, `double_click`, `right_click`, `drag` | `on` is a name ("Save", "button Save") or a number from a look ("#12"); `in` names the row or dialog around it. |
 | `type`, `key` | Add text; press a shortcut such as `cmd+s`. A shortcut with a menu item runs through the menu, in the background. |
 | `menu` | `File > Export > As PDF` |
-| `open` | An app, a file or a web address |
+| `open` | An app, a file or a web address; in a page also `back`, `forward`, `reload` |
 | `wait` | Until a text appears, or with `gone` until it disappears |
 | `read`, `scroll` | The full text of one element; `"on": "table"` gives every row, also those out of view, and a long table goes to a file; bring something into view |
 
@@ -94,6 +118,8 @@ The first way already used names for its targets, so it is a favourable baseline
 
 **Correctness.** A simulated app sorts its table, renews its elements, opens dialogs and answers late, all at random, and writes down what was really pressed. On the same 1,000 tasks with 6,990 steps, version 1.8.0-rc.1 pressed something wrong 55 times and something twice 4 times; now both are 0. Then 12,000 more tasks with 84,936 steps at three levels of disturbance: 0 wrong, 0 twice, 0 reported as done but missing. In 2,073 tasks it stopped, because an unexpected dialog was in the way or the target did not come. On the real Mac, 80 clicks in a table that sorts itself: 0 wrong; at two sorts per second 40 of 40 done, at eight per second 28 of 40, and 12 stops.
 
+**Websites, simulated.** A page sorts its rows, renews its elements, switches buttons off for a moment and puts windows over them, all at random and every 15 ms on average, and writes down what was really pressed and typed. 900 tasks with 4,829 steps: 0 wrong, 0 twice, 0 missing, 0 stops. Without the check before the click, 40 of the same tasks had 6 wrong and 8 missing actions. `node scripts/web-fuzz.mjs` repeats this; it needs a Chrome.
+
 **Lists and parallel work, on the real Mac.** 60 records with four steps each ran as one piece of work, at 0.5 to 0.9 s per record depending on the load. With the process killed in the middle and resumed: 59 records done, 1 reported as uncertain, none done twice. Five agents in five apps, 45 steps: 17.2 s one after the other, 2.8 s at the same time (this includes changes of the load), and the front and the keyboard were never taken.
 
 `node scripts/computer-practice.mjs --mouse` runs the whole practice test on a Mac. `node scripts/computer-stress.mjs` runs the restless table, the parallel agents and the long lists. The practice app writes down what really happened, and the tests compare. `node scripts/computer-fuzz.mjs` runs the simulated app anywhere.
@@ -104,6 +130,9 @@ The first way already used names for its targets, so it is a favourable baseline
 - Programs that draw their own surface (games, some design tools) are read through text recognition. Their clicks need the real mouse.
 - No voice, no live video and no drawing on the screen.
 - Tables are read at the speed of the app: 1 to 5 s for 200 rows with four columns, depending on the load. Asking in parallel does not help, because an app answers one question at a time.
-- Drop-down lists have to be opened. Neither native lists nor lists in Chrome accept a value directly, and keys sent to a background window do not arrive.
-- Between the last check of an element and the press there is about a millisecond in which a list could still move.
+- In Mac apps, drop-down lists have to be opened. Neither native lists nor lists in a Chrome window accept a value directly, and keys sent to a background window do not arrive. Websites opened by address do not have this limit.
+- A Chrome window that was never visible does not give its page to other programs. Use the address instead.
+- Parts of a page that come from another site (some payment and sign-in frames) are named but cannot be read or used yet.
+- Clicks on a page are made by the script. A few sites accept only the real mouse; canvas areas and `drag` use it.
+- In Mac apps there is about a millisecond between the last check of an element and the press in which a list could still move. On websites there is none.
 - A page can hide any effect behind a harmless word. The labels are read, not the program behind them.

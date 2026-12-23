@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+/**
+ * Keeps this computer on the newest version of the main branch on GitHub. A LaunchAgent runs it every five minutes; usually it only asks GitHub for one number.
+ * A new version is installed at a moment when nothing runs, and the old one comes back by itself if the new one does not connect (update-agent.mjs).
+ * Local clients follow through live.mjs, hosted ones get their tools from this computer. The hosted code itself is published only when it changed.
+ * Whoever can push to main decides what runs here: keep that right to yourself.
+ *   navish-update            the same, now
+ */
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';
+import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';import {setTimeout as sleep} from 'node:timers/promises';
+const home=os.homedir(),base=process.env.NAVISH_UPDATE_BASE||path.join(home,'.local/share/navish-chatgpt-connector'),repo=process.env.NAVISH_UPDATE_REPO||path.join(home,'.local/share/navish-commander-src');
+const file=path.join(base,'auto-update.json'),lock=path.join(base,'auto-update.lock'),now=process.argv.includes('--now');
+const read=f=>{try{return JSON.parse(fs.readFileSync(f,'utf8'));}catch{return {};}},say=m=>console.log(JSON.stringify({at:new Date().toISOString(),...m}));
+const run=(cmd,args,o={})=>spawnSync(cmd,args,{encoding:'utf8',timeout:120000,cwd:repo,env:{...process.env,GIT_TERMINAL_PROMPT:'0',NAVISH_UPDATER:'1'},...o}),git=(...a)=>{const r=run('git',a);return r.status===0?r.stdout.trim():null;};
+const save=s=>{fs.writeFileSync(file+'.new',JSON.stringify(s,null,2));fs.renameSync(file+'.new',file);};
+async function main(){
+  const s=read(file),remote=git('ls-remote','origin','refs/heads/main')?.split(/\s/)[0];
+  if(!/^[a-f0-9]{40}$/.test(remote??'')){if(now)say({state:'github-not-reached'});return;}
+  if(!now&&(remote===s.installed||remote===s.failed))return;
+  try{fs.mkdirSync(lock);}catch{if(Date.now()-(fs.statSync(lock,{throwIfNoEntry:false})?.mtimeMs??0)<30*60000){if(now)say({state:'another-update-runs'});return;}}
+  const was=git('rev-parse','HEAD'),stop=why=>{if(was&&git('rev-parse','HEAD')!==was)git('checkout','-q','--detach',was);save({...s,failed:remote,why,at:new Date().toISOString()});say({state:'not-installed',commit:remote.slice(0,7),why});process.exitCode=1;};
+  try{
+    if(git('status','--porcelain','--untracked-files=no')!=='')return stop(`${repo} has changes of its own`);
+    if(git('fetch','-q','origin','refs/heads/main')===null||git('checkout','-q','--detach',remote)===null)return stop('git could not get the version');
+    // Our own version number is in this file as well, and it says nothing about the libraries.
+    const l=read(path.join(repo,'package-lock.json'));delete l.version;if(l.packages?.[''])delete l.packages[''].version;const sum=crypto.createHash('sha256').update(JSON.stringify(l)).digest('hex');
+    if(sum!==s.libraries||!fs.existsSync(path.join(repo,'node_modules/@modelcontextprotocol/sdk/package.json'))){const r=run('npm',['ci','--ignore-scripts','--no-audit','--no-fund'],{timeout:600000});if(r.status!==0)return stop('npm: '+String(r.stderr).slice(-300));}
+    const result=path.join(base,'last-update.json'),before=read(result).at,r=run(process.execPath,[path.join(repo,'connector/update-agent.mjs')],{timeout:600000});if(r.status!==0)return stop(String(r.stderr).slice(-400));
+    let done={};for(const end=Date.now()+12*60000;Date.now()<end;await sleep(500)){done=read(result);if(done.at&&done.at!==before)break;}
+    if(done.state!=='updated')return stop('the new version did not connect: '+(done.state??'no answer'));
+    const version=read(path.join(repo,'package.json')).version,next={installed:remote,version,libraries:sum,at:new Date().toISOString()};save(next);say({state:'installed',version,commit:remote.slice(0,7),seconds:done.seconds});
+    await hosted(next);
+  }finally{fs.rmSync(lock,{recursive:true,force:true});}
+}
+/** The hosted code changes rarely. It goes out only when it differs from what is online, and never opens a sign-in by itself. */
+async function hosted(s){
+  let config;try{config=JSON.parse(fs.readFileSync(path.join(home,'.config/navish-chatgpt-connector/agent.json')));}catch{return;}if(!config.channelOrigin)return;
+  const {connectorDigest}=await import(path.join(repo,'connector/source-digest.mjs')),want=connectorDigest(),online=await fetch(config.channelOrigin+'/health',{signal:AbortSignal.timeout(10000)}).then(r=>r.json()).catch(()=>null);
+  if(!online||online.connector?.sourceSha256===want)return;
+  const who=run(process.execPath,[path.join(repo,'node_modules/wrangler/bin/wrangler.js'),'whoami'],{env:{...process.env,WRANGLER_SEND_METRICS:'false',CI:'1'}});
+  if(who.status!==0||/not logged in|not authenticated/i.test(who.stdout+who.stderr)){save({...s,hosted:'needs navish-publish: the Cloudflare sign-in has expired'});say({state:'hosted-not-published',why:'the Cloudflare sign-in has expired; run navish-publish once'});return;}
+  const r=run(process.execPath,[path.join(repo,'connector/publish.mjs')],{timeout:600000});save({...s,hosted:r.status===0?'published':'failed: '+String(r.stderr).slice(-300)});say({state:r.status===0?'hosted-published':'hosted-not-published'});
+}
+if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))await main();

@@ -19,8 +19,8 @@ test('steps can be plain lines',()=>{
   for(const bad of ['Save','','type x','drag A'])assert.throws(()=>stepsOf(bad),e=>/BAD_/.test(e.code));
 });
 test('an address or "web" means a page, everything else a Mac app',()=>{
-  assert.deepEqual(['https://a.ch/x','www.sbb.ch','sbb.ch/en','localhost:3000','web','web sbb.ch'].map(pageOf),[{url:'https://a.ch/x'},{url:'https://www.sbb.ch'},{url:'https://sbb.ch/en'},{url:'http://localhost:3000'},{},{name:'sbb.ch'}]);
-  for(const app of ['Notes','com.apple.Notes','Google Chrome','T3 Code','Webex','pid 12',undefined])assert.equal(pageOf(app),null,app);
+  assert.deepEqual(['https://a.ch/x','www.sbb.ch','sbb.ch/en','localhost:3000','web','web sbb.ch','browser','ego browser'].map(pageOf),[{url:'https://a.ch/x'},{url:'https://www.sbb.ch'},{url:'https://sbb.ch/en'},{url:'http://localhost:3000'},{},{name:'sbb.ch'},{},{}]);
+  for(const app of ['Notes','com.apple.Notes','Google Chrome','T3 Code','Webex','pid 12','ego lite',undefined])assert.equal(pageOf(app),null,app);
 });
 test('one call works every kind of control on a page',{skip},async()=>{
   const l=await lab();try{const f=path.join(l.root,'letter.pdf');fs.writeFileSync(f,'x');

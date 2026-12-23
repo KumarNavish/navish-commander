@@ -168,7 +168,7 @@ const ADDRESS=/^(https?|file):\/\//i,BARE=/^(www\.[^\s/]+|localhost(:\d+)?|[\w-]
 /** What an app name says about a page: {url}, {name}, {} for the last page, or null for a Mac app. */
 export function pageOf(app){
   const s=String(app??'').trim();if(ADDRESS.test(s))return {url:s};if(BARE.test(s))return {url:(/^(localhost|127\.)/i.test(s)?'http://':'https://')+s};
-  const m=/^web(?:\s+(.+))?$/i.exec(s);if(!m)return null;if(!m[1])return {};return ADDRESS.test(m[1])?{url:m[1]}:{name:m[1]};
+  const m=/^(?:web|browser|ego[ -]browser)(?:\s+(.+))?$|^ego$/i.exec(s);if(!m)return null;if(!m[1])return {};return ADDRESS.test(m[1])?{url:m[1]}:{name:m[1]};
 }
 const web=()=>import('./computer-web.mjs');                                                      // Loaded only when a page is meant.
 /**
@@ -377,7 +377,9 @@ export class Run{
   async open(s){
     if(!s.app&&!s.on)throw fail('BAD_STEP','open needs app, or on with a file or web address');
     if(s.app&&!s.on&&await this.use(s.app)&&(await this.see()).length)return `${this.app.name} is open`;
-    const r=await this.h.ask('open',{app:s.app,target:s.on,front:false});for(let k=0;k<40&&!await this.use(r.pid);k++)await sleep(100);
+    // Pages open in the browser at hand, otherwise in ego lite, the owner's browser for agents.
+  const app=s.app??(ADDRESS.test(s.on??'')?/chrome|chromium|safari|firefox|edge|brave|browser|\bego\b|vivaldi|opera/i.test(`${this.app?.bundle} ${this.app?.name}`)?this.app.name:'ego lite':undefined);
+  const r=await this.h.ask('open',{app,target:s.on,front:false}).catch(e=>{if(app==='ego lite'&&!s.app)return this.h.ask('open',{target:s.on,front:false});throw e;});for(let k=0;k<40&&!await this.use(r.pid);k++)await sleep(100);
     this.window=undefined;for(const end=Date.now()+this.left(8000);Date.now()<end;){if((await this.see()).length)break;await this.change(200);}return `opened ${s.on??this.app?.name}`;
   }
   async menu(s){const p=String(s.on).split(/\s*(?:>|→|›)\s*/).filter(Boolean);await this.guard(p.at(-1),'menu item',s);await this.h.ask('menu',{pid:this.pid,path:p});return 'background';}

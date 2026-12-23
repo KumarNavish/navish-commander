@@ -4,15 +4,17 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+import {askOwner} from './ask-owner.mjs';
 import {executeJournaledJob,compactJournal} from './journal.mjs';
 import {runChannelAgent,DEFAULT_CHANNEL_MAX_INFLIGHT,MAX_CHANNEL_INFLIGHT_LIMIT} from './channel-agent.mjs';
 import {boundResultEnvelope} from './result-envelope.mjs';
 import {presentResponse} from '../runtime/app/src/present.mjs';
 import {acquireBridgeLock} from '../runtime/app/src/control-lock.mjs';
 import {closeStateTransactions} from '../runtime/app/src/state-lock.mjs';
-import catalog from './catalog.json' with {type:'json'};
+import shipped from './catalog.json' with {type:'json'};
 
-const TOOLS=new Map(catalog.tools.map(t=>[t.name,t]));
+// The installed server says which tools there are. The shipped list only helps until it has answered.
+let TOOLS=new Map(shipped.tools.map(t=>[t.name,t]));
 
 // Dying silently is the one failure the operator cannot diagnose. Record it,
 // then exit so launchd restarts a clean process rather than continuing on
@@ -63,6 +65,11 @@ function localServer(){
   if(client)return Promise.resolve(client);
   connecting??=openLocalServer().then(c=>{client=c;connecting=null;return c;},e=>{connecting=null;throw e;});
   return connecting;
+}
+/** Tools, version and instructions of the server on this computer. Every hosted front door shows exactly this. */
+async function liveCatalog(){
+  const c=await localServer(),{tools}=await c.listTools();TOOLS=new Map(tools.map(t=>[t.name,t]));
+  return {version:c.getServerVersion()?.version??shipped.version,instructions:c.getInstructions()?.slice(0,4000),tools};
 }
 async function request(endpoint,data,signal){
   const r=await fetch(config.origin+endpoint,{method:data?'POST':'GET',headers:{authorization:'Bearer '+config.agentToken,...(data?{'content-type':'application/json'}:{})},
@@ -130,7 +137,7 @@ setTimeout(compact,5*60*1000).unref();
 let heartbeat=0,backoff=1000;
 try{
   await localServer();
-  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped,signal:shutdown.signal,maxInflight,present:presentResponse});
+  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped,signal:shutdown.signal,maxInflight,present:presentResponse,catalog:liveCatalog,approve:askOwner});
   else while(!stopped()){
     try{
       if(Date.now()-heartbeat>60000){await request('/agent/heartbeat',{},shutdown.signal);heartbeat=Date.now();}

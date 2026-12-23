@@ -1,6 +1,6 @@
 {
   "name": "@kumnav/navish-commander",
-  "version": "1.9.0-rc.2",
+  "version": "1.10.0-rc.1",
   "private": true,
   "description": "Durable local execution and parallel worker orchestration over MCP",
   "type": "module",
@@ -9,7 +9,7 @@
     "node": ">=22.16.0"
   },
   "bin": {
-    "navish-mcp": "src/server.mjs",
+    "navish-mcp": "src/live.mjs",
     "navish": "runtime/app/bin/navish.mjs"
   },
   "scripts": {

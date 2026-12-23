@@ -1,5 +1,5 @@
 {
-  "version": "1.9.0-rc.2",
+  "version": "1.10.0-rc.1",
   "tools": [
     {
       "name": "commander_devices",
@@ -1477,7 +1477,7 @@
     },
     {
       "name": "commander_browser_workflow",
-      "description": "Use this for an authorized bounded Ego Lite browser workflow on the local host. Requires Ego Lite already installed. Reuse sessionId and phaseId; require an explicit final condition. Steps after an open default to that page URL. Stop for user control. Never replay an uncertain phase.",
+      "description": "An older, stricter way to run a fixed list of steps with CSS selectors in ego lite, with a required final condition. For normal work on websites use commander_computer_act with the address as app: it is faster and finds things by name. Reuse sessionId and phaseId. Stop for user control",
       "inputSchema": {
         "type": "object",
         "properties": {

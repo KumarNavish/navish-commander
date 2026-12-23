@@ -17,8 +17,8 @@ function parseCallback(value){
   return null;
 }
 
-export function createAuth({origin,secret,ownerPasswordHash,agentToken,store,extraRedirects,now=()=>Date.now()}) {
-  if(!secret||secret.length<40||!ownerPasswordHash||!agentToken||agentToken.length<40)throw Error('CONNECTOR_SECRETS_MISSING');
+export function createAuth({origin,secret,agentToken,store,extraRedirects,now=()=>Date.now()}) {
+  if(!secret||secret.length<40||!agentToken||agentToken.length<40)throw Error('CONNECTOR_SECRETS_MISSING');
   const resource=origin+'/mcp';
   const configured=extraRedirects===undefined?[]:JSON.parse(extraRedirects);
   if(!Array.isArray(configured)||configured.length>32||configured.some(value=>parseCallback(value)?.protocol!=='https:'))
@@ -58,9 +58,12 @@ export function createAuth({origin,secret,ownerPasswordHash,agentToken,store,ext
       typeof params.state!=='string'||!params.state||params.state.length>2048)throw Error('INVALID_RESOURCE_OR_SCOPE');
     return sign('consent',{client_id:params.client_id,redirect_uri:params.redirect_uri,challenge:params.code_challenge,state:params.state,aud:resource,scope:SCOPE},300);
   }
-  function consent(context,password) {
+  /** There is no password. The owner says yes on their own computer, and only a request that was asked there gets a ticket. */
+  function ticket(context,approval,code){verify(context,'consent');return sign('ticket',{context,approval,code},240);}
+  const ticketed=value=>verify(value,'ticket');
+  /** Called once per approval, after the owner has said yes. */
+  function consent(context) {
     const a=verify(context,'consent');
-    if(!equal(sha(password??''),ownerPasswordHash))throw Error('OWNER_AUTHENTICATION_REQUIRED');
     const code=sign('code',{...a,nonce:crypto.randomUUID()},90);
     const url=new URL(a.redirect_uri);url.searchParams.set('code',code);url.searchParams.set('state',a.state);url.searchParams.set('iss',origin);
     return url.toString();
@@ -99,7 +102,7 @@ export function createAuth({origin,secret,ownerPasswordHash,agentToken,store,ext
     const client=verify(clientId,'client');
     return client.redirect_uris.some(value=>redirectAllowed(value)&&parseCallback(value).origin===requestOrigin);
   }
-  return {resource,register,authorize,consent,token,access,requestOriginAllowed,
+  return {resource,register,authorize,ticket,ticketed,callback:context=>new URL(verify(context,'consent').redirect_uri),consent,token,access,requestOriginAllowed,
     agent:header=>equal(header??'','Bearer '+agentToken),
     challenge:`Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="${SCOPE}"`,
     protectedMetadata:{resource,authorization_servers:[origin],scopes_supported:[SCOPE],bearer_methods_supported:['header']},

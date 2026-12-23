@@ -1,3 +1,12 @@
+# Runtime 1.10.0-rc.1 / personal connector 0.8.0 candidate: websites from the inside, updates by themselves, no password
+
+- **Websites.** `app` can be an address. The steps run inside the page, in ego lite, the default browser for agents: some milliseconds per step instead of some hundred, in the background, with the sign-ins of the owner. Before, a website had to go through a visible Chrome window and macOS. See [computer use](COMPUTER_USE.md).
+- **Steps as plain lines** (`Name = Zoë`, `click Save`), and replies that say only what the agent does not know yet.
+- `parallel` works on several records at once, each in a page of its own. `hover` is a new step.
+- **Every client follows by itself.** The computer checks the main branch on GitHub every five minutes and installs a new version at a moment when no call is running. Local clients go through `src/live.mjs`, which changes over between two calls in the middle of a session. Hosted clients get tools and instructions from the installed version, so a new tool needs no publishing.
+- **No installation password.** When a program wants to connect, a window on the owner's computer asks, with the same code as in the browser. After a no nobody can ask for ten minutes. Existing connections stay.
+- Corrected: the documentation said that pages in Chrome windows always work in the background. A window that was never visible gives no page content.
+
 # Runtime 1.9.0-rc.2 / personal connector 0.7.1 candidate: typing goes into the right window
 
 - Some programs, such as Terminal, take text only from the real keyboard. With several windows open, it went to whichever was active. Now Commander raises the window of the target and gives it the keyboard; if another window or field has it at the moment of typing, nothing is typed.

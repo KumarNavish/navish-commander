@@ -27,10 +27,12 @@ const absolutePath = z.string().min(1).max(4096).regex(/^(?:\/|~(?:\/|$))/,'Use 
 const device = z.string().min(1).max(120).default('local');
 const mutation = {device, callId:id.describe('New ID per action. Repeat one only after a lost reply; it never runs twice.')};
 // Programs that parse results (the hosted agent, the tests) ask for JSON. Models get short text.
+// Programs that open a page by themselves (gh, development servers) use ego lite too, unless the owner chose another browser.
+if(process.platform==='darwin')process.env.BROWSER??=new URL('../runtime/app/bin/ego-open',import.meta.url).pathname;
 const STRUCTURED=process.env.NAVISH_RESULT_FORMAT==='structured';
 delete process.env.NAVISH_RESULT_FORMAT; // meant for this process only, not for the commands it starts
 const server = new McpServer({name:'navish-commander', version:VERSION}, {
-  instructions:'Runs shell commands, file work, searches, browser steps and parallel batches on the owner\'s computer, for work the user authorized. commander_start_process waits for the command and returns its output, so most commands need one call; for longer ones call commander_process_output, which waits too. To operate Mac apps and web pages in them, call commander_computer_act with all the steps you can foresee in one call. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect before anything else. Commands run with the account permissions of the owner; this is not a sandbox.'
+  instructions:'Runs shell commands, file work, searches, websites, Mac apps and parallel batches on the owner\'s computer, for work the owner authorized. You do the thinking; Commander only executes. Do not start another model, Codex or Claude Code through it. commander_start_process waits for the command and returns its output, so most commands need one call; for longer ones call commander_process_output, which waits too. Independent calls can run at the same time. For everything on the web, use commander_computer_act and commander_computer_look with the address as app: they work in ego lite, the default browser of the owner for agents, in the background and with the sign-ins of the owner. Prefer this to any other browser tool. Send all the steps you can foresee in one call. The same two tools operate Mac apps by name. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect first. Commands run with the account permissions of the owner; this is not a sandbox.'
 });
 
 function output(value) {
@@ -267,7 +269,7 @@ const step=z.object({action:z.enum(['open','click','click-text','fill','select',
   value:z.string().max(12000).optional(),after:condition.optional(),condition:condition.optional(),
   limit:z.number().int().min(1).max(40).optional(),maxChars:z.number().int().min(1).max(12000).optional(),
   includeText:z.boolean().optional(),timeout_ms:z.number().int().min(50).max(30000).optional()}).strict();
-register('commander_browser_workflow','Use this for an authorized bounded Ego Lite browser workflow on the local host. Requires Ego Lite already installed. Reuse sessionId and phaseId; require an explicit final condition. Steps after an open default to that page URL. Stop for user control. Never replay an uncertain phase.',
+register('commander_browser_workflow','An older, stricter way to run a fixed list of steps with CSS selectors in ego lite, with a required final condition. For normal work on websites use commander_computer_act with the address as app: it is faster and finds things by name. Reuse sessionId and phaseId. Stop for user control',
   {...mutation,device:z.literal('local').default('local'),sessionId:id,phaseId:id,goal:z.string().min(1).max(2000),
     allowedOrigins:z.array(z.string().url()).min(1).max(32),
     allowedMutations:z.array(z.enum(['open','click','click-text','fill','select'])).max(5),

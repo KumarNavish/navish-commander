@@ -1,12 +1,11 @@
 import {DurableObject} from 'cloudflare:workers';
-import catalog from '../catalog.json';
+import shipped from '../catalog.json';
 import build from '../build.json';
 import {createHandler} from '../handler.mjs';
 import {decodeChannelMessage} from '../channel-codec.mjs';
 
 const ID=/^[a-f0-9]{64}$/,CALL=/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
-const PUBLIC_PATHS=new Set(['/mcp','/.well-known/oauth-protected-resource','/.well-known/oauth-authorization-server','/oauth/register','/oauth/authorize','/oauth/token']);
-const TOOLS=new Map(catalog.tools.map(t=>[t.name,t]));
+const PUBLIC_PATHS=new Set(['/mcp','/.well-known/oauth-protected-resource','/.well-known/oauth-authorization-server','/oauth/register','/oauth/authorize','/oauth/wait','/oauth/token']);
 const MAX_DO_INFLIGHT=24;
 const LEGACY_INFLIGHT=4;
 const canonical=x=>Array.isArray(x)?'['+x.map(canonical).join(',')+']':x&&typeof x==='object'?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x);
@@ -28,12 +27,18 @@ async function body(req){
   const bytes=new Uint8Array(size);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.length;}
   return JSON.parse(new TextDecoder().decode(bytes));
 }
+/** Only the paired computer can send a tool list. It still has to look like one. */
+export function checkedCatalog(c){
+  if(!c||typeof c.version!=='string'||c.version.length>64||!Array.isArray(c.tools)||!c.tools.length||c.tools.length>200)throw Error('INVALID_CATALOG');
+  for(const t of c.tools)if(!/^commander_[a-z_]{1,60}$/.test(t?.name??'')||t.inputSchema?.type!=='object'||typeof (t.description??'')!=='string')throw Error('INVALID_CATALOG');
+  return {version:c.version,...(typeof c.instructions==='string'&&c.instructions?{instructions:c.instructions.slice(0,4000)}:{}),tools:c.tools};
+}
 export default {
   async fetch(req,env){
     const path=new URL(req.url).pathname;
-    if(path==='/health'&&req.method==='GET')return json({service:'navish-commander-channel',connector:build});
+    if(path==='/health'&&req.method==='GET')return env.CHANNEL.get(env.CHANNEL.idFromName('owner'),{locationHint:'weur'}).fetch(req);
     if(PUBLIC_PATHS.has(path)){
-      if(!env.CONNECTOR_ORIGIN||!env.CONNECTOR_SECRET||!env.CONNECTOR_OWNER_PASSWORD_HASH)return json({error:'CONNECTOR_NOT_CONFIGURED'},503);
+      if(!env.CONNECTOR_ORIGIN||!env.CONNECTOR_SECRET)return json({error:'CONNECTOR_NOT_CONFIGURED'},503);
       // OAuth, SDK parsing and durable execution run inside the Durable Object.
       // The outer free-plan Worker only routes; it does not need paid CPU limits.
       return env.CHANNEL.get(env.CHANNEL.idFromName('owner'),{locationHint:'weur'}).fetch(req);
@@ -43,7 +48,7 @@ export default {
       if(!protocols.includes('navish-agent')||!await authenticated(protocols.find(p=>p.startsWith('token.'))?.slice(6),env.AGENT_TOKEN))return json({error:'UNAUTHORIZED'},401);
     }else{
       if(!await authenticated(req.headers.get('authorization')?.replace(/^Bearer /,''),env.SERVER_TOKEN))return json({error:'UNAUTHORIZED'},401);
-      if(req.method!=='POST'||!['/invoke','/receipt','/status'].includes(path))return json({error:'NOT_FOUND'},404);
+      if(req.method!=='POST'||!['/invoke','/receipt','/status','/catalog','/approve','/approval'].includes(path))return json({error:'NOT_FOUND'},404);
     }
     return env.CHANNEL.get(env.CHANNEL.idFromName('owner'),{locationHint:'weur'}).fetch(req);
   }
@@ -63,6 +68,28 @@ export class CommanderChannel extends DurableObject {
       }
     };
   }
+  /**
+   * Asks the owner on their computer whether a program may connect. One question at a time; it is over after a minute.
+   * After a no nobody can ask for ten minutes, so a stranger cannot tire the owner out.
+   */
+  ask({code,client,address}){
+    const now=Date.now(),last=this.question;
+    // The same network as the computer is a good sign, another one a warning. Between IPv4 and IPv6 nothing can be said.
+    const net=x=>x.includes(':')?x.split(':').slice(0,4).join(':'):x,near=(x,y)=>!x||!y||x.includes(':')!==y.includes(':')?'':net(x)===net(y)?'yes':'no';
+    if(last?.state==='denied'&&now-last.done<600000)return {state:'paused'};
+    if(last?.state==='waiting'&&now-last.at<65000)return {state:'busy'};
+    const ws=this.agent(),a=ws?.deserializeAttachment();if(!ws)return {state:'offline'};if(!a.asks)return {state:'old'};
+    const id=crypto.randomUUID();this.question={id,state:'waiting',at:now};
+    try{ws.send(JSON.stringify({type:'approve',id,code:String(code).slice(0,8),client:String(client).slice(0,80),near:near(String(address??''),a.address??'')}));}catch{this.question=null;return {state:'offline'};}
+    return {state:'waiting',id};
+  }
+  approval(id){const q=this.question;if(!q||q.id!==id)return {state:'unknown'};return {state:q.state==='waiting'&&Date.now()-q.at>65000?'unanswered':q.state};}
+  // On the disk, because this object can be put away between two questions, and a no has to last.
+  get question(){const row=this.ctx.storage.sql.exec("SELECT value FROM auth_records WHERE key='question'").toArray()[0];return row?JSON.parse(row.value):null;}
+  set question(q){this.ctx.storage.sql.exec("INSERT INTO auth_records(key,value) VALUES('question',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(q));}
+  /** The tools of the installed Commander, as the Mac reported them last. */
+  get catalog(){if(!this.live){const row=this.ctx.storage.sql.exec("SELECT value FROM auth_records WHERE key='catalog'").toArray()[0];this.live=row?JSON.parse(row.value):shipped;this.tools=new Map(this.live.tools.map(t=>[t.name,t]));}return this.live;}
+  tool(name){this.catalog;return this.tools.get(name);}
   /** Replies of finished reads have a random ID and protect nothing. Actions keep their record, so they never run twice. */
   forgetOldReads(){
     const now=Date.now();if(now-(this.swept??0)<3600000)return;this.swept=now;
@@ -123,10 +150,10 @@ export class CommanderChannel extends DurableObject {
   }
   getPublicHandler(){
     return this.publicHandler??=createHandler({origin:this.env.CONNECTOR_ORIGIN,secret:this.env.CONNECTOR_SECRET,
-      ownerPasswordHash:this.env.CONNECTOR_OWNER_PASSWORD_HASH,agentToken:this.env.AGENT_TOKEN,store:this.authStore,catalog,buildInfo:build,
+      agentToken:this.env.AGENT_TOKEN,approvals:{ask:async q=>this.ask(q),state:async id=>this.approval(id)},store:this.authStore,catalog:()=>this.catalog,buildInfo:build,
       extraRedirects:this.env.CONNECTOR_OAUTH_REDIRECT_URIS,
       queueOverride:{receipt:async id=>this.receipt(id),invoke:async(name,args,signal)=>{
-        const tool=TOOLS.get(name);if(!tool)throw Error('UNKNOWN_TOOL');
+        const tool=this.tool(name);if(!tool)throw Error('UNKNOWN_TOOL');
         const mutating=tool.annotations?.readOnlyHint!==true;
         if(mutating&&!CALL.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
         const id=await sha(mutating?'mutation:'+args.callId:crypto.randomUUID()),now=Date.now();
@@ -137,18 +164,22 @@ export class CommanderChannel extends DurableObject {
   }
   async fetch(req){
     const path=new URL(req.url).pathname;
+    if(path==='/health')return json({service:'navish-commander-channel',version:this.catalog.version,tools:this.catalog.tools.length,connector:build});
     if(PUBLIC_PATHS.has(path))return this.getPublicHandler()(req);
     if(path==='/agent'){
       for(const old of this.ctx.getWebSockets('agent')){const a=old.deserializeAttachment();old.serializeAttachment({...a,ready:false});old.close(1000,'Reconnected');}
       const [client,server]=Object.values(new WebSocketPair());
-      this.ctx.acceptWebSocket(server,['agent']);server.serializeAttachment({ready:false,seen:Date.now(),maxInflight:LEGACY_INFLIGHT,inflight:[]});
+      this.ctx.acceptWebSocket(server,['agent']);server.serializeAttachment({ready:false,seen:Date.now(),address:req.headers.get('cf-connecting-ip')??'',maxInflight:LEGACY_INFLIGHT,inflight:[]});
       return new Response(null,{status:101,webSocket:client,headers:{'sec-websocket-protocol':'navish-agent'}});
     }
     try{
       const b=await body(req);
       if(path==='/status')return json({online:!!this.agent(),pending:this.ctx.storage.sql.exec('SELECT count(*) AS n FROM jobs WHERE response IS NULL').one().n,connector:build});
+      if(path==='/catalog')return json(this.catalog);
+      if(path==='/approve')return json(this.ask(b));
+      if(path==='/approval')return json(this.approval(b.id));
       if(path==='/receipt'){if(!ID.test(b.id??''))return json({error:'INVALID_OPERATION_ID'},400);return json(this.receipt(b.id));}
-      const tool=TOOLS.get(b.name),mutating=tool?.annotations?.readOnlyHint!==true;
+      const tool=this.tool(b.name),mutating=tool?.annotations?.readOnlyHint!==true;
       if(!tool||!ID.test(b.id??'')||!b.args||b.mutating!==mutating||!Number.isSafeInteger(b.expiresAt)||!Number.isSafeInteger(b.createdAt)||
         b.fingerprint!==await sha(canonical({name:b.name,args:b.args}))||
         (mutating&&(!CALL.test(b.args.callId??'')||b.id!==await sha('mutation:'+b.args.callId))))return json({error:'INVALID_JOB'},400);
@@ -186,13 +217,17 @@ export class CommanderChannel extends DurableObject {
     try{
       const b=await decodeChannelMessage(message),a=ws.deserializeAttachment();
       if(b.type==='ready'){
-        a.ready=true;a.seen=Date.now();
+        a.ready=true;a.seen=Date.now();a.asks=b.asks===true;
         a.maxInflight=Number.isInteger(b.maxInflight)?Math.min(Math.max(1,b.maxInflight),MAX_DO_INFLIGHT):LEGACY_INFLIGHT;
-        ws.serializeAttachment(a);ws.send(JSON.stringify({type:'ready',maxInflight:a.maxInflight}));await this.dispatch();return;
+        ws.serializeAttachment(a);ws.send(JSON.stringify({type:'ready',maxInflight:a.maxInflight,takesCatalog:true}));await this.dispatch();return;
       }
       if(!a.ready)throw Error('STALE_CONNECTION');
       a.seen=Date.now();ws.serializeAttachment(a);
       if(b.type==='ping'){ws.send(JSON.stringify({type:'pong'}));await this.dispatch();return;}
+      if(b.type==='approval'){const q=this.question;if(q&&q.id===b.id&&q.state==='waiting'&&Date.now()-q.at<75000)this.question={...q,state:b.answer==='allowed'?'allowed':b.answer==='denied'?'denied':'unanswered',done:Date.now()};return;}
+      if(b.type==='catalog'){
+        const c=checkedCatalog(b.catalog);await this.authStore.setJSON('catalog',c);this.live=null;ws.send(JSON.stringify({type:'catalog',version:c.version,tools:c.tools.length}));return;
+      }
       if(b.type!=='result'||!ID.test(b.id??''))throw Error('INVALID_MESSAGE');
       const row=this.row(b.id);
       if(!row||row.fingerprint!==b.fingerprint||!Array.isArray(b.response?.content))throw Error('INVALID_RESULT');

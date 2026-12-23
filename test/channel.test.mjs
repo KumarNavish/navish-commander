@@ -202,14 +202,14 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
   fs.mkdirSync(root+'/journal');
   const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));
   const port=listener.address().port;await new Promise(r=>listener.close(r));
-  const origin='http://127.0.0.1:'+port,serverToken=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex'),ownerPassword=crypto.randomBytes(32).toString('hex');
+  const origin='http://127.0.0.1:'+port,serverToken=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex');
   let worker,workerLog='',stopping=false,agent,calls=0,drop=false,phase='startup';const agentLog=[];
   const bounded=async(p,ms,label)=>{let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('TEST_TIMEOUT: '+label)),ms);})]);}finally{clearTimeout(timer);}};
   const request=(url,options={})=>fetch(url,{...options,signal:AbortSignal.any([t.signal,AbortSignal.timeout(35000)])});
   async function start(){
     worker=spawn(process.execPath,['node_modules/wrangler/bin/wrangler.js','dev','--local','--ip','127.0.0.1','--port',String(port),
       '--config','connector/channel/wrangler.jsonc','--persist-to',root+'/cloud','--var','SERVER_TOKEN:'+serverToken,'--var','AGENT_TOKEN:'+agentToken,
-      '--var','CONNECTOR_ORIGIN:'+origin,'--var','CONNECTOR_SECRET:'+serverToken,'--var','CONNECTOR_OWNER_PASSWORD_HASH:'+sha(ownerPassword)],
+      '--var','CONNECTOR_ORIGIN:'+origin,'--var','CONNECTOR_SECRET:'+serverToken],
       {env:{...process.env,WRANGLER_SEND_METRICS:'false',CLOUDFLARE_API_TOKEN:'',CLOUDFLARE_ACCOUNT_ID:''},stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});
     worker.stdout.on('data',b=>{workerLog+=b;});worker.stderr.on('data',b=>{workerLog+=b;});
     for(let i=0;i<100;i++){try{if((await fetch(origin+'/health',{signal:AbortSignal.any([t.signal,AbortSignal.timeout(1500)])})).ok)return;}catch{}if(worker.exitCode!==null)break;await delay(100);}
@@ -221,6 +221,7 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     try{await bounded(closed,5000,'owned Wrangler stop');}
     catch(e){if(owned.exitCode===null&&owned.signalCode===null)process.kill(-owned.pid,'SIGKILL');await bounded(closed,3000,'owned Wrangler kill');throw e;}
   }
+  const questions=[];let answer='allowed';
   const http=async(p,b)=>{
     const r=await request(origin+p,{method:'POST',headers:{authorization:'Bearer '+serverToken,'content-type':'application/json'},body:JSON.stringify(b)});
     assert.equal(r.status,200);return r.json();
@@ -241,7 +242,9 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     assert.equal(deniedInvoke.status,401);await deniedInvoke.text();
     const first=job('commander_write_file',{device:'local',callId:'channel-once',path:root+'/effect',content:'once\n',mode:'append'});
     assert.equal((await http('/invoke',first)).structuredContent.code,'MAC_AGENT_OFFLINE');
-    agent=runChannelAgent({origin:'https://channel.example',token:agentToken,WebSocketImpl:LocalSocket,stopped:()=>stopping,log:v=>agentLog.push(v),
+    // The tools come from the computer; the hosted side has never heard of the last one.
+    const live={version:'9.9.9',instructions:'Words from the installed version.',tools:[...catalog.tools,{name:'commander_brand_new',description:'New.',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true}}]};
+    agent=runChannelAgent({origin:'https://channel.example',token:agentToken,catalog:async()=>live,approve:async q=>{questions.push(q);await delay(200);return answer;},WebSocketImpl:LocalSocket,stopped:()=>stopping,log:v=>agentLog.push(v),
       executeJob:(j,upload)=>executeJournaledJob({job:j,stateDir:root+'/journal',call:(name,args)=>{calls++;return client.callTool({name,arguments:args});},
         upload:async r=>{if(drop){drop=false;sockets.at(-1).close();throw Error('TEST_LOST_UPLOAD');}return upload(r);}})});
     for(let i=0;i<100;i++){if((await http('/status',{})).online)break;await delay(50);}
@@ -256,7 +259,9 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
       const registration=JSON.parse(registrationBody);
       const verifier=crypto.randomBytes(40).toString('base64url'),params={client_id:registration.client_id,redirect_uri:registration.redirect_uris[0],response_type:'code',resource:origin+'/mcp',scope:'commander',state:'fixture',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
       const html=await (await request(origin+'/oauth/authorize?'+new URLSearchParams(params))).text(),context=html.match(/name="context" value="([^"]+)"/)[1];
-      const consent=await request(origin+'/oauth/authorize',{method:'POST',redirect:'manual',headers:{origin},body:new URLSearchParams({context,password:ownerPassword})});assert.equal(consent.status,303);
+      let consent=await request(origin+'/oauth/authorize',{method:'POST',redirect:'manual',headers:{origin},body:new URLSearchParams({context})}),wait;
+      for(let i=0;i<40;i++){const text=await consent.text();wait=/url=([^"]+)"/.exec(text)?.[1]??wait;if(consent.status===303||!wait||/Not connected/.test(text)){if(consent.status!==303)return text;break;}await delay(100);consent=await request(origin+wait,{redirect:'manual'});}
+      assert.equal(consent.status,303);assert.match(questions.at(-1).client,/^(Claude|ChatGPT)$/);
       const grant={grant_type:'authorization_code',client_id:registration.client_id,resource:origin+'/mcp',redirect_uri:params.redirect_uri,code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier};
       const token=await (await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)})).json();
       assert.ok(token.access_token);
@@ -272,11 +277,15 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     const publicClient=await connectPublic('https://chatgpt.com/connector_platform_oauth_redirect');
     let claudeClient;
     try{
-      assert.equal((await publicClient.listTools()).tools.length,35);
+      const names=(await publicClient.listTools()).tools.map(t=>t.name);assert.equal(names.length,36);assert.ok(names.includes('commander_brand_new'),'a new tool shows without publishing');
+      assert.match(publicClient.getInstructions(),/^Words from the installed version\..*commander_connector_receipt/);assert.equal(publicClient.getServerVersion().version,'9.9.9');
+      assert.equal((await (await request(origin+'/health')).json()).version,'9.9.9');assert.equal((await http('/catalog',{})).tools.length,35);
       const empty=await publicClient.callTool({name:'commander_connector_receipt',arguments:{callId:'not-dispatched'}});assert.equal(empty.structuredContent.state,'unknown');
       const devices=await publicClient.callTool({name:'commander_devices',arguments:{}});assert.equal(devices.structuredContent.state,'completed');
       phase='authorized edits from independent clients';
       claudeClient=await connectPublic('https://claude.ai/api/mcp/auth_callback');
+      answer='denied';assert.match(await connectPublic('https://claude.ai/api/mcp/auth_callback'),/You did not allow it/);const before=questions.length;
+      answer='allowed';assert.match(await connectPublic('https://claude.ai/api/mcp/auth_callback'),/refused a short time ago/);assert.equal(questions.length,before,'after a no the computer is not asked again');
       const call=(client,name,args)=>client.callTool({name:'commander_'+name,arguments:{device:'local',...args}});
       const file=root+'/shared.txt',initial='status=draft\r\nkeep=unchanged\r\n';
       const write=await call(publicClient,'write_file',{callId:'shared-create',path:file,content:initial});
