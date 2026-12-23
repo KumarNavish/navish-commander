@@ -60,6 +60,13 @@ test('what is covered is not pressed, and equal buttons are told apart by their 
     await l.at('/shop','open reload');assert.equal((await l.run([{do:'click',on:'#'+n,timeout_ms:300}])).head.code,'NOT_FOUND','a number is not good for another page');
   }finally{await l.end();}
 });
+test('words are understood as a person means them',{skip},async()=>{
+  const l=await lab();try{
+    assert.equal((await l.at('/search','click button Search')).head.code,'AMBIGUOUS','two equal buttons, and nothing tells which');
+    ok(await l.run('Search = trains\nWhere = Title\nclick Search\nclick Go in "Leave"'));assert.deepEqual(await l.log(),['found trains title','leave']);
+    const none=await l.run([{do:'click',on:'Go',in:'Nowhere',timeout_ms:200}]);assert.equal(none.head.code,'NOT_FOUND');
+  }finally{await l.end();}
+});
 test('two agents have pages of their own; the page stays as it is between calls',{skip},async()=>{
   const l=await lab();try{
     ok(await l.at('/form','Name = first',{window:'one'}));ok(await l.at('/form','Name = second',{window:'two'}));

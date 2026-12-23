@@ -123,7 +123,7 @@ const tree=({limit=6000,budget=1500}={})=>{
       if(role&&ACTIVE.has(role)){control(el,role,p,{...o,clip,dim,cs,r});return;}
       let q=p,inside=o.inside;const kids=()=>children(el,q,{clip:/auto|scroll|hidden|clip/.test(cs.overflow+cs.overflowY)&&r.width>0&&r.height>0&&el!==doc.body&&el!==doc.documentElement?[Math.max(clip[0],r.x),Math.max(clip[1],r.y),Math.min(clip[2],r.right),Math.min(clip[3],r.bottom)]:clip,dim,inside,hand:cs.cursor==='pointer',row:o.row},cs);
       const hot=lead.has(el);
-      if(role==='AXHeading'&&!inside){const live=el.querySelector('button,input,select,textarea,[role=button],summary');if(!live){const n=shownText(el);if(n&&!dim&&r.width>2)q=put(p,'AXHeading',number(el),at(r),{n:cap(n,300),o:outside(r,clip)}).i;if(q!==p&&el.querySelector('a[href]'))for(const a of el.querySelectorAll('a[href]'))visit(a,q,{...o,clip,dim});return;}}
+      if(role==='AXHeading'&&!inside){const live=el.querySelector('button,input,select,textarea,[role=button],summary');if(!live){const n=shownText(el);if(n&&!dim&&r.width>2)q=put(p,'AXHeading',number(el),at(r),{n:cap(n,300),lv:Number(el.getAttribute('aria-level')||el.localName[1])||2,o:outside(r,clip)}).i;if(q!==p&&el.querySelector('a[href]'))for(const a of el.querySelectorAll('a[href]'))visit(a,q,{...o,clip,dim});return;}}
       else if(role==='AXImage'){if(tag==='canvas'){if(r.width>40&&r.height>20)put(p,'AXImage',number(el),at(r),{n:clean(el.getAttribute('aria-label'))||'drawn area',o:outside(r,clip)});}else{const n=clean(el.alt||el.getAttribute('aria-label'));if(n&&!inside&&r.width>8&&r.height>8)put(p,'AXImage',number(el),at(r),{n:cap(n,120),o:outside(r,clip)});}if(tag!=='img'&&tag!=='canvas')kids();return;}
       else if(role==='AXProgressIndicator'){put(p,'AXStaticText',number(el),at(r),{n:clean(`${nameOf(el,role)} ${valueOf(el)}`),o:outside(r,clip)});return;}
       else if(role==='dialog'&&r.width>40){const modal=isModal(el,doc);q=put(p,modal?'AXDialog':'AXPopover',number(el),at(r),{n:cap(clean(el.getAttribute('aria-label')||(el.getAttribute('aria-labelledby')??'').split(/\s+/).map(i=>doc.getElementById(i)?.textContent??'').join(' ')||shownText(el.querySelector('h1,h2,h3,h4')??document.createElement('i'))),120)}).i;kids();return;}
@@ -142,7 +142,8 @@ const tree=({limit=6000,budget=1500}={})=>{
       const f=face(el),r=f===el&&o.r?o.r:box(el);if(r.width<1||r.height<1){for(const c of inside_(el))if(c.nodeType===1)visit(c,p,o);return;}
       const i=number(el),n=cap(nameOf(el,role),300),out=outside(r,o.clip),field=FIELDS.has(role)||role==='AXPopUpButton'&&/^(input|textarea)$/.test(el.localName),r0=field&&el.localName!=='select'?'AXTextField':role;
       if(o.dim&&f===el&&!field&&cover(el))return;
-      const more={o:out,off:off(el),fo:doc.activeElement===el};
+      const more={o:out,off:off(el),fo:doc.activeElement===el},form=el.form??el.closest('form,[role=form],[role=search]');if(form&&form.nodeType===1)more.fm=number(form);
+      if(role==='AXRadioButton'||role==='AXCheckBox'){const g=el.closest('fieldset,[role=radiogroup],[role=group]');if(g)more.g=clean(g.localName==='fieldset'?g.querySelector('legend')?.innerText:nameOf(g,'AXSlider'));}
       if(field){more.l=n;more.ph=clean(el.placeholder??el.getAttribute('aria-placeholder'));if(!n&&!more.ph)more.h=clean(el.title||(el.getAttribute('name')??'').replace(/[_-]+/g,' '));
         if(secret(el))more.s='AXSecureTextField';else{const v=valueOf(el);if(v.length>2000){more.v=v.slice(-700);more.len=v.length;more.end=true;}else more.v=v;}if(el.readOnly)more.off=true;
         if(el.getAttribute('role')==='combobox'||el.getAttribute('aria-autocomplete')||el.list)more.ac=true;if(role==='AXTextArea')more.area=true;}

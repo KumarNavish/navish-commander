@@ -45,7 +45,7 @@ export class WebRun extends Run{
     // The text that lies on a link is the name of the link.
     const on_=items.filter(i=>i.f&&(i.kind==='link'||i.kind==='button')&&i.name.length>8);if(on_.length)items=items.filter(i=>!(i.kind==='text'||i.kind==='heading')||!i.f||!on_.some(l=>i.f[0]>=l.f[0]-1&&i.f[1]>=l.f[1]-1&&i.f[0]+i.f[2]<=l.f[0]+l.f[2]+1&&i.f[1]+i.f[3]<=l.f[1]+l.f[3]+1&&l.name.includes(i.name)));
     const w=this.rules.words;if(w.length)items=items.filter(i=>!w.some(x=>letters(`${i.name} ${i.value??''}`).includes(x)));
-    items.doc=Math.floor(t.seq/1e7);items.tab=this.page.page;this.seen=Date.now();return this.items=items;
+    if(items[0]?.kind==='page')items[0].top=true;items.doc=Math.floor(t.seq/1e7);items.tab=this.page.page;this.seen=Date.now();return this.items=items;
   }
   async seePixels(){return [];}
   async quiet(){}async toFront(){}async giveBack(){}
@@ -59,11 +59,13 @@ export class WebRun extends Run{
   /** A new document has nothing in common with the old one. */
   moved(before){return !before.length||before.doc!==undefined&&this.items.doc!==before.doc||before.tab!==undefined&&before.tab!==this.page.page;}
   /** What can be seen comes first; what is further down the page fits as well and is brought into view before it is used. */
-  async find(target,{verb='click',within,timeout=5000,optional=false}={}){
+  async find(target,{verb='click',within,to,timeout=5000,optional=false}={}){
     const end=Date.now()+Math.min(timeout,this.left()),t=parseTarget(target);let items=verb==='set'&&this.filling&&Date.now()-this.seen<3000?this.items:null;
     for(;;){
       const cached=!!items;items??=await this.see();
-      let found=[];for(const pool of t.ref?[items]:[items.filter(i=>!i.out&&!i.cov),items.filter(i=>!i.out),items]){found=match(pool,t,{verb,within});if(found.length)break;}
+      let found=[];for(const pool of t.ref?[items]:[items.filter(i=>!i.out&&!i.cov),items.filter(i=>!i.out),items]){found=match(pool,t,{verb,within,to});if(found.length)break;}
+      // "Plan = Pro" for a group of round buttons with the title Plan.
+      if(!found.length&&typeof to==='string'&&!t.ref)found=items.filter(i=>(i.kind==='radio'||i.kind==='checkbox')&&i.group&&plain(i.group).replace(/\s*[:*]$/,'')===t.name&&plain(i.name)===plain(to)).map(i=>({...i,member:true}));
       const i=this.pick(found,target,verb);
       if(i&&(!cached||found.length===1&&!i.off))return i;
       if(cached){items=null;continue;}
@@ -73,6 +75,8 @@ export class WebRun extends Run{
       if(!await this.change(Math.min(rest,optional?300:1000))&&optional&&!found.length)return null;items=null;
     }
   }
+  /** Of two equal buttons, the one in the form that was just filled in is meant. */
+  pick(found,target,verb){try{return super.pick(found,target,verb);}catch(e){const own=this.form&&verb==='click'?found.filter(i=>!i.off&&i.form===this.form&&i.kind==='button'):[];if(e.code==='AMBIGUOUS'&&own.length===1)return own[0];throw e;}}
   /** Checks of the page fail before anything was done, so the step can look again and try again. */
   async step(s){
     await this.stopped();const end=Date.now()+Math.min(s.timeout_ms??5000,this.left());
@@ -113,7 +117,7 @@ export class WebRun extends Run{
   }
   async setValue(i,to,s){
     this.secret(i);const want=typeof to==='boolean'||typeof to==='number'?to:String(to),text=String(want);
-    if(i.kind==='checkbox'||i.kind==='radio'){const yes=want===true||/^(true|on|yes|1)$/i.test(text);if(yes)await this.guard(i.name,i.kind,s,i);const r=await this.h.ask('check',{...on(i),want:yes});return r.already?'already so':`now ${yes?'on':'off'}`;}
+    this.form=i.form;if(i.kind==='checkbox'||i.kind==='radio'){const yes=want===true||i.member||/^(true|on|yes|1)$/i.test(text);if(yes)await this.guard(i.name,i.kind,s,i);const r=await this.h.ask('check',{...on(i),want:yes});return r.already?'already so':`now ${yes?'on':'off'}`;}
     if(i.kind==='slider'||i.kind==='stepper'){const r=await this.h.ask('slide',{...on(i),value:text});return 'now '+r.now;}
     if(i.kind==='choice'){
       const {options}=await this.h.ask('options',on(i));if(!options)return this.list(i,text,s);

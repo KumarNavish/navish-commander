@@ -80,7 +80,7 @@ export function digest(tree){
     const kind=SUBKIND[n.s]??KIND[n.r];
     if(IGNORE.has(n.s)||n.r==='AXScrollBar')return;
     let own=one(n.n)||one(n.d)||one(n.l);
-    const add=(name,extra={})=>{const it={ref:n.i,kind,name,depth,scope,f:n.f,off:n.off,focused:n.fo,selected:n.se,...(n.o?{out:true}:{}),...(n.c?{cov:true}:{}),...extra};items.push(it);return it;};
+    const add=(name,extra={})=>{const it={ref:n.i,kind,name,depth,scope,f:n.f,off:n.off,focused:n.fo,selected:n.se,...(n.o?{out:true}:{}),...(n.c?{cov:true}:{}),...(n.fm?{form:n.fm}:{}),...(n.g?{group:n.g}:{}),...(n.lv?{level:n.lv}:{}),...extra};items.push(it);return it;};
     if(kind==='text'||kind==='heading'){const t=(kind==='heading'?'':one(n.v))||own||n.kids.flatMap(texts).join(' ')||one(n.v);if(t)add(t);for(const k of n.kids)if(KIND[k.r]==='link')visit(k,depth,scope);return;}
     if(kind==='row'){const cells=[...new Set(texts(n))].filter(Boolean);const it=add(cells.join(' | ')||own);for(const k of n.kids)below(k,depth+1,[...scope,it]);return;}
     if(kind==='field'){add(one(n.l)||own||one(n.ph)||one(n.h)||(n.r==='AXTextArea'?'text':''),{value:n.v??'',ph:n.ph,secret:n.s==='AXSecureTextField',long:n.len,tail:n.end,...(n.ac?{ac:true}:{}),...(n.area?{area:true}:{})});return;}
@@ -142,13 +142,16 @@ export function parseTarget(t){
   return {kind:w,name:plain(w?s.slice(w.length+1):s),whole:plain(s),label:s};
 }
 /** All items that fit best. More than one means that the agent has to say which one; the engine never guesses. */
-export function match(items,target,{verb='click',within}={}){
+export function match(items,target,{verb='click',within,to}={}){
   const t=typeof target==='string'?parseTarget(target):target;
   if(t.ref)return items.filter(i=>i.ref===t.ref).map(i=>({...i,told:true}));
   let pool=items;
-  if(within){const boxes=match(items.filter(i=>i.kind==='row'||BOX.has(i.kind)),within);pool=items.filter(i=>i.scope.some(s=>boxes.includes(s)));}
+  if(within){const boxes=match(items.filter(i=>(i.kind==='row'||BOX.has(i.kind))&&!i.top),within);pool=items.filter(i=>i.scope.some(s=>boxes.includes(s)));
+    // A heading stands for everything below it, up to the next heading of its rank.
+    if(!boxes.length){const heads=match(items.filter(i=>i.kind==='heading'),within);pool=heads.flatMap(h=>{const k=items.indexOf(h),e=items.findIndex((i,j)=>j>k&&i.kind==='heading'&&(i.level??9)<=(h.level??9));return items.slice(k+1,e<0?undefined:e);});}}
   else{const dialogs=items.filter(i=>i.kind==='dialog');if(dialogs.length){const top=dialogs.at(-1),inside=items.filter(i=>i.scope.includes(top)||i===top||i.kind==='menu item');if(inside.length>1)pool=inside;}}
-  const fits=i=>verb==='set'?['field','choice','checkbox','radio','slider','stepper'].includes(i.kind):verb==='type'?i.kind==='field':true;
+  const word=typeof to==='string'&&!/^(true|false|on|off|yes|no|0|1)$/i.test(to.trim());                 // A box to tick cannot take a text.
+  const fits=i=>verb==='set'&&word&&(i.kind==='checkbox'||i.kind==='radio')?false:verb==='set'?['field','choice','checkbox','radio','slider','stepper'].includes(i.kind):verb==='type'?i.kind==='field':true;
   const score=(i,name,kind)=>{
     if(!name||!fits(i)||kind&&i.kind!==kind)return 0;
     const n=plain(i.name),ph=plain(i.ph),v=i.kind==='choice'?plain(i.value):'';let s=0;
@@ -246,21 +249,21 @@ export class Run{
     throw fail('NOT_FOUND',`nothing on the screen fits "${target}"${/^\d+$/.test(target)?`. If this is a number from a look, write it as #${target}`:''}`);
   }
   /** Look, and look again at each change, until the target is there and can be used. */
-  async find(target,{verb='click',within,timeout=5000,optional=false}={}){
+  async find(target,{verb='click',within,to,timeout=5000,optional=false}={}){
     // Text that is being waited for will appear by itself; searching out of sight and in the picture is slow and comes later.
     const start=Date.now(),end=start+Math.min(timeout,this.left()),patience=this.drawn&&!within?0:verb==='wait'?2500:verb==='read'?600:250;let looked=false,found=[],picture=start+patience,t=parseTarget(target);
     // Field after field of one form needs one look only: the helper compares each element with this look before it acts, and refuses if it changed.
-    if(verb==='set'&&this.filling&&!t.ref&&start-this.seen<3000){found=match(this.items,t,{verb,within});if(found.length===1&&found[0].kind==='field'&&!found[0].off)return found[0];}
+    if(verb==='set'&&this.filling&&!t.ref&&start-this.seen<3000){found=match(this.items,t,{verb,within,to});if(found.length===1&&found[0].kind==='field'&&!found[0].off)return found[0];}
     for(let round=0;;round++){
-      found=match(await this.see(),t,{verb,within});
+      found=match(await this.see(),t,{verb,within,to});
       if(!found.length&&await this.surprise())continue;
       const one_=this.pick(found,target,verb);if(one_)return one_;
       if(!looked&&!found.length&&!optional&&Date.now()-start>=Math.min(patience,(end-start)/2)){                   // Perhaps it is there but scrolled out of sight.
         looked=true;
         // Drawn surfaces show text that no tree contains. Reading the picture is quicker than walking everything out of sight.
         if(!within&&verb!=='set'&&verb!=='type'){const px=match(await this.seePixels().catch(()=>[]),t,{verb:'wait'});if(px.length===1){this.drawn=true;return px[0];}}
-        const far=match(await this.see({all:true}),t,{verb,within});
-        if(far.length===1||far.length>1&&(verb==='wait'||verb==='read')){try{await this.h.ask('press',{ref:far[0].ref,action:'AXScrollToVisible'});await this.change(300);const now=match(await this.see(),t,{verb,within});return now[0]??far[0];}catch{return far[0];}}
+        const far=match(await this.see({all:true}),t,{verb,within,to});
+        if(far.length===1||far.length>1&&(verb==='wait'||verb==='read')){try{await this.h.ask('press',{ref:far[0].ref,action:'AXScrollToVisible'});await this.change(300);const now=match(await this.see(),t,{verb,within,to});return now[0]??far[0];}catch{return far[0];}}
       }
       if(verb==='wait'&&looked&&!within&&Date.now()>picture+900){picture=Date.now();const px=match(await this.seePixels().catch(()=>[]),t,{verb});if(px.length)return px[0];}
       const rest=Math.min(end-Date.now(),this.left());
@@ -408,7 +411,7 @@ export class Run{
     if(s.do==='key')return this.key(s);
     if(s.do==='scroll')return this.scroll(s,o);
     if(!s.on)throw fail('BAD_STEP',`${s.do} needs on`);
-    if(s.do==='set'){if(s.to===undefined)throw fail('BAD_STEP','set needs to');const i=await this.find(s.on,{...o,verb:'set'});if(!i)return null;const r=await this.setValue(i,s.to,s);if(i.kind!=='slider'&&i.kind!=='stepper')this.wrote.set(i.ref,s.to);return r;}
+    if(s.do==='set'){if(s.to===undefined)throw fail('BAD_STEP','set needs to');const i=await this.find(s.on,{...o,verb:'set',to:s.to});if(!i)return null;const r=await this.setValue(i,s.to,s);if(i.kind!=='slider'&&i.kind!=='stepper')this.wrote.set(i.ref,s.to);return r;}
     if(s.do==='type'){const i=await this.find(s.on,{...o,verb:'type'});return i?this.add(i,s):null;}
     if(s.do==='read'&&/^table\b/i.test(one(s.on)))return this.table(s,o);
     if(s.do==='read'){const i=await this.find(s.on,{...o,verb:'read'});if(!i)return null;return i.pixel||i.kind==='row'||i.bare?i.name:this.text(i);}
@@ -522,10 +525,10 @@ export async function perform(plan,P,{deadline=Infinity,note,skip=new Set(),fail
           if(note&&s.do!=='wait'&&s.do!=='read')note({step:n+1,of:steps.length,do:short(s),k},false);
           try{
             if(s.do==='wait')await run.giveBack();                             // Waiting needs nobody's screen.
-            const r=await run.step(s);if(!before.length&&s.do==='open'&&!w)before=run.items;if(s.do==='read')run.reads.push(r??'');
+            const t1=Date.now(),r=await run.step(s);if(!before.length&&s.do==='open'&&!w)before=run.items;if(s.do==='read')run.reads.push(r??'');
             const answered=run.answered?.length?`answered the dialog ${run.answered.join(', ')}`:'';run.answered=null;done++;
             if(r!==null)await run.settled(s,{last:n===steps.length-1,note:!!note,next:steps[n+1]});
-            said.push(...[news(n,s,r),answered,...(run.notes?.splice(0)??[])].filter(Boolean));
+            const ms=Date.now()-t1;said.push(...[news(n,s,r)||(ms>1500&&steps.length>1?`${n+1} ${short(s)}: took ${(ms/1000).toFixed(1)} s`:''),answered,...(run.notes?.splice(0)??[])].filter(Boolean));
           }catch(e){if(!e.code)throw e;error=e;at=n;break;}
         }
         step=error&&at>=0?short(steps[at]):undefined;
