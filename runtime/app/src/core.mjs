@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { paths as getPaths, ensureBase, loadConfig, loadDevices, saveConfig } from './config.mjs';
-import { beginCall, finishCall, defaultResources, isMutating, reconcileQuarantine, loadReceipt } from './receipts.mjs';
+import { beginCall, prepareClaim, finishCall, defaultResources, isMutating, reconcileQuarantine, loadReceipt } from './receipts.mjs';
 import { createDirectoryTool,moveFileTool,listDirectoryToolAsync as listDirectoryTool,findTextTool } from './files.mjs';
 import {readDocument as readFileTool,readDocuments as readMultipleFilesTool,writeDocument as writeFileTool,documentInfo as getFileInfoTool,editDocument as editBlockTool,writePdf} from './document-files.mjs';
 import {startSearchTool,getSearchResultsTool,stopSearchTool,listSearchesTool} from './search.mjs';
@@ -77,7 +77,7 @@ async function executeLocal(tool,args,ctx){const {P,config}=ctx; switch(tool){
   case 'stop_search': return stopSearchTool(args,P);
   case 'list_searches': return listSearchesTool(args,P);
   case 'find_text': return findTextTool(args,config);
-  case 'start_process': return await startProcessTool({...args,defaultShell:config.defaultShell,blockedCommands:effectiveBlockedCommands(config)},P);
+  case 'start_process': return await startProcessTool({...args,defaultShell:config.defaultShell,blockedCommands:effectiveBlockedCommands(config)},P,ctx.settled);
   case 'read_process_output': return await readProcessOutputWithWait(args,P);
   case 'interact_with_process': return await interactProcessTool(args,P);
   case 'force_terminate': return await terminateProcessTool(args,P);
@@ -113,35 +113,43 @@ async function executeLocal(tool,args,ctx){const {P,config}=ctx; switch(tool){
   default: throw new Error(`unknown tool: ${tool}`);
 }}
 
+// Calls that wait for the same file or process go on as soon as it is free, the longest waiting first. Calls of other programs are looked for every 50 ms.
+let waiting=[];
+const nextEnd=ms=>new Promise(resolve=>{const t=setTimeout(resolve,ms);waiting.push(()=>{clearTimeout(t);resolve();});});
+const ended=()=>{const w=waiting;waiting=[];for(const f of w)f();};
 export async function callTool({target='local',tool,args={},callId=randomId('call'),resources=[],timeoutMs=120000},P=getPaths()){
   ensureBase(P);
   if(target!=='local') return remoteCall({device:target,tool,args,callId,resources,timeoutMs},P);
   const config=loadConfig(P); const rs=[...defaultResources(tool,args),...(resources||[])]; const mutating=isMutating(tool,args);
   const intent={target,tool,args,resources:rs}; let start;
   const admissionDeadline=performance.now()+Math.max(0,Math.min(300000,Number(timeoutMs)||0));
+  let prepared;
   for(;;){
     try{
+      prepared??=await prepareClaim({callId,intent,resources:rs,mutating},P);
       const metadataBudget=Math.min(5000,Math.max(0,Math.floor(admissionDeadline-performance.now())));
-      start=beginCall({callId,intent,resources:rs,mutating},P,{timeoutMs:metadataBudget});break;
+      start=beginCall({callId,intent,resources:rs,mutating},P,{timeoutMs:metadataBudget},prepared);break;
     }catch(e){
-      if(['RESOURCE_BUSY','STATE_BUSY'].includes(e.code)&&performance.now()<admissionDeadline){await sleep(Math.min(50,Math.max(1,admissionDeadline-performance.now())));continue}
-      return {callId,state:'failed',reason:e.message,code:e.code||null,dispatched:false,result:null};
+      if(['RESOURCE_BUSY','STATE_BUSY'].includes(e.code)&&performance.now()<admissionDeadline){const ms=Math.min(50,Math.max(1,admissionDeadline-performance.now()));await(e.code==='RESOURCE_BUSY'?nextEnd(ms):sleep(ms));continue}
+      prepared?.discard();return {callId,state:'failed',reason:e.message,code:e.code||null,dispatched:false,result:null};
     }
   }
-  if(start.replay) return start.receipt;
+  if(start.replay){prepared.discard();return start.receipt;}
+  // The claim must be on the disk before the action. A command can use this moment to prepare its own launch.
+  const settled=prepared.settled();settled.catch(()=>{});
   let auditRecorded=true;
   const record=event=>{try{audit(P,event)}catch{auditRecorded=false}};
   record({event:'call-started',callId,tool,resources:rs});
   let outcome;
   // This catch handles execution only. It must never consume a receipt-storage
   // error and turn a completed effect into a failed effect (or execute it again).
-  try{outcome={state:'completed',result:await executeLocal(tool,args,{P,config,timeoutMs})}}
+  try{if(tool!=='start_process')await settled.catch(e=>{throw Object.assign(e,{dispatched:false})});outcome={state:'completed',result:await executeLocal(tool,args,{P,config,timeoutMs,settled})}}
   catch(e){
     const uncertain=mutating && (e.uncertain===true || e.mayHaveLateEffects===true || e.executionStopped===false || (e.dispatched!==false&&/timeout|socket|EIO|ECONN|closed|unknown/i.test(String(e.message))));
     outcome={state:uncertain?'uncertain':'failed',result:null,reason:e.message};
   }
   let receipt;
-  try{receipt=finishCall(start.receipt,outcome,P)}
+  try{receipt=finishCall(start.receipt,outcome,P);ended()}
   catch(e){
     // A running claim blocks reuse; a partially written terminal receipt may
     // also exist. Recovery settles the authoritative record. Do not claim

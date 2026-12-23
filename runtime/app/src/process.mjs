@@ -4,7 +4,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { withStateTransaction, processOwner, ownerIsLive } from './state-lock.mjs';
-import { ensureDir, readJson, writeJson, randomId, isSafeId, run, sleep } from './util.mjs';
+import { ensureDir, readJson, writeJson, flushToDisk, randomId, isSafeId, run, sleep } from './util.mjs';
 
 let preparedPython;
 export function prepareProcessRuntime(){
@@ -209,7 +209,7 @@ async function fileRequest(st,req,timeout=5000){
   throw new Error('session control timeout');
 }
 
-export async function startProcessTool(args,P){
+export async function startProcessTool(args,P,settled){
   const sessionId=args.sessionId??randomId('session'),dir=sessionDir(P,sessionId);
   const command=String(args.command??'');if(!command)throw launchError('PROCESS_COMMAND_REQUIRED',sessionId);
   const wait=integer(args.timeout_ms??args.timeoutMs,300,0,30000,'initial wait');
@@ -242,9 +242,12 @@ export async function startProcessTool(args,P){
       return false;
     }
     if(fs.existsSync(path.join(dir,'meta.json')))throw launchError('LEGACY_SESSION_ID_RESERVED',sessionId);
-    writeJson(claimFile,{version:1,sessionId,specHash,owner:processOwner(),claimedAt:new Date().toISOString()});
+    writeJson(claimFile,{version:1,sessionId,specHash,owner:processOwner(),claimedAt:new Date().toISOString()},0o600,{flush:false});
     return true;
   });
+  // Other calls go on meanwhile. Both claims, that of the call and that of the session, are on the disk before the command starts.
+  try{await Promise.all([settled,claimed&&flushToDisk(claimFile,dir,path.dirname(dir))]);}
+  catch(e){if(claimed)fs.rmSync(dir,{recursive:true,force:true});throw definiteError('CLAIM_NOT_STORED',sessionId,`the claim could not be stored (${e.code??e.message}); no process was started`);}
   if(claimed){
     if(transport==='pipe'){
       const helper=path.join(path.dirname(fileURLToPath(import.meta.url)),'pipe-session-helper.mjs');

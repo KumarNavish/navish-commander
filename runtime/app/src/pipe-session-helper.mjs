@@ -30,7 +30,7 @@ child.stdout.on('data',append);child.stderr.on('data',append);
 child.stdin?.on('error',()=>{}); // A finished worker can close input before a queued control.
 child.once('spawn',()=>{
   Object.assign(meta,{pid:child.pid,state:'running',inputReady:!noInput,...(noInput?{}:{inputReadyAt:new Date().toISOString()})});
-  writeJson(metaFile,meta);
+  writeJson(metaFile,meta,0o600,{flush:false});
 });
 child.once('error',error=>{spawnError=error.code||'SPAWN_FAILED';});
 function signal(sig){
@@ -98,13 +98,12 @@ function finalize(code,sig){
   clearInterval(timer);
   if(exitGraceTimer){clearTimeout(exitGraceTimer);exitGraceTimer=null;}
   if(watcher){try{watcher.close();}catch{}watcher=null;}
-  // Flush output before advertising terminal success so reconnecting clients
-  // cannot observe an incomplete log.
-  try{fs.fsyncSync(output);}catch{}
+  // Everything is written before the end is announced, so a client that connects again sees the whole log. Other processes see written data at once;
+  // forcing it onto the disk would only help against a power failure and cost every command some 20 ms.
   try{fs.closeSync(output);}catch{}
   const exitCode=spawnError?127:code??-(os.constants.signals[sig]||1);
   writeJson(metaFile,{...meta,pid:child.pid??null,state:exitCode===0?'completed':'failed',exitCode,
-    finishedAt:new Date().toISOString(),...(spawnError?{launchError:spawnError}:{})});
+    finishedAt:new Date().toISOString(),...(spawnError?{launchError:spawnError}:{})},0o600,{flush:false});
 }
 
 // If a detached grandchild inherits stdout/stderr, 'close' may never fire even
