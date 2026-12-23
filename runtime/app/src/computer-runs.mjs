@@ -29,8 +29,8 @@ export function records(each,resolve=p=>path.resolve(p)){
 const born=pid=>{const r=spawnSync('ps',['-o','lstart=','-p',String(pid)],{encoding:'utf8',env:{...process.env,LC_ALL:'C'}});return r.status===0?r.stdout.trim():'';};
 const working=dir=>{try{const w=read(path.join(dir,'worker.json'));return !!w.born&&born(w.pid)===w.born;}catch{return false;}};
 export function journal(dir){
-  const s={at:-1,open:null,done:new Map()};let text='';try{text=fs.readFileSync(path.join(dir,'journal.jsonl'),'utf8');}catch{/* not begun */}
-  for(const l of text.split('\n')){if(!l)continue;let e;try{e=JSON.parse(l);}catch{continue;}/* the last line of a crash */if(e.begin!==undefined){s.open=s.at=e.begin;s.step=null;}else if(e.step!==undefined&&e.end===undefined)s.step=e;else if(e.end!==undefined){s.done.set(e.end,e);if(s.open===e.end)s.open=null;}else if(e.uncertain!==undefined){s.done.set(e.uncertain,{end:e.uncertain,state:'uncertain',why:e.why});s.open=null;}}
+  const s={open:new Map(),done:new Map()};let text='';try{text=fs.readFileSync(path.join(dir,'journal.jsonl'),'utf8');}catch{/* not begun */}
+  for(const l of text.split('\n')){if(!l)continue;let e;try{e=JSON.parse(l);}catch{continue;}/* the last line of a crash */if(e.begin!==undefined)s.open.set(e.begin,null);else if(e.step!==undefined&&e.end===undefined)s.open.set(e.k??[...s.open.keys()].at(-1),e);else if(e.end!==undefined){s.done.set(e.end,e);s.open.delete(e.end);}else if(e.uncertain!==undefined){s.done.set(e.uncertain,{end:e.uncertain,state:'uncertain',why:e.why});s.open.delete(e.uncertain);}}
   return s;
 }
 function begin(dir){
@@ -52,7 +52,7 @@ export async function follow(args,P){
   if(args.resume&&!working(dir)&&result()?.state!=='done'){
     // One agent only may take the run up again; the claim has the number of the attempt.
     const j=journal(dir),n=fs.readdirSync(dir).filter(f=>f.startsWith('claim-')).length;try{fs.writeFileSync(path.join(dir,'claim-'+n),'',{flag:'wx'});}catch{throw fail('RUN_BUSY','another agent takes this run up again');}
-    if(j.open!==null)fs.appendFileSync(path.join(dir,'journal.jsonl'),JSON.stringify({uncertain:j.open,why:`interrupted ${j.step?`at step ${j.step.step} of ${j.step.of}, ${j.step.do}`:'before its first step'}; look whether it was done`})+'\n');
+    for(const [k,at] of j.open)fs.appendFileSync(path.join(dir,'journal.jsonl'),JSON.stringify({uncertain:k,why:`interrupted ${at?`at step ${at.step} of ${at.of}, ${at.do}`:'before its first step'}; look whether it was done`})+'\n');
     for(const f of ['result.json','stop'])fs.rmSync(path.join(dir,f),{force:true});begin(dir);
   }
   const end=started+Math.min(args.timeout_ms??18000,20000);let r;
@@ -60,12 +60,12 @@ export async function follow(args,P){
   const j=journal(dir),state=r?.state??(working(dir)?'running':'interrupted'),count=s=>[...j.done.values()].filter(e=>e.state===s).length,ok=count('ok'),lines=[];
   const bad=[...j.done.values()].filter(e=>e.state!=='ok'),label=k=>`${k+1}${plan.each?' '+String(Object.values(plan.each[k]??{})[0]??'').slice(0,50):''}`;
   for(const e of bad.slice(0,30))lines.push(`${label(e.end)}: ${e.state}${e.step?' at '+e.step:''}${e.why?' — '+e.why:''}`);if(bad.length>30)lines.push(`… ${bad.length-30} more like this`);
-  if(state==='interrupted'&&j.open!==null)lines.push(`${label(j.open)}: uncertain — the work was interrupted here. Look whether it was done; resume goes on with the next record and never repeats this one`);
+  if(state==='interrupted')for(const k of j.open.keys())lines.push(`${label(k)}: uncertain — the work was interrupted here. Look whether it was done; resume goes on with the other records and never repeats this one`);
   // What the steps read, as a table; a long one stays in a file.
   const reads=[...j.done.values()].filter(e=>e.read?.length).sort((a,b)=>a.end-b.end);let file;
   if(reads.length&&state!=='running'){const names=plan.each?Object.keys(plan.each[0]):[],cell=v=>/["\t\n\r]/.test(v)?'"'+v.replaceAll('"','""')+'"':v,t=[[...names,...reads[0].read.map((_,k)=>'read '+(k+1))],...reads.map(e=>[...names.map(n=>String(plan.each[e.end][n]??'')),...e.read])].map(r=>r.map(cell).join('\t')).join('\n')+'\n';
     file=path.join(dir,'read.tsv');fs.writeFileSync(file,t,{mode:0o600});const max=args.maxChars??5000;lines.push(t.length<=max?'Read:\n'+t.trimEnd():`Read (the first lines; everything is in the file):\n${t.slice(0,max).replace(/\n[^\n]*$/,'')}`);}
   if(r?.text&&!plan.each)lines.push(r.text);else if(r?.text&&state!=='done')lines.push(r.text);
   const spent=[...j.done.values()].map(e=>e.ms).filter(Boolean),each=spent.length?spent.reduce((a,b)=>a+b,0)/spent.length:null;
-  return {computer:true,head:{state,run:args.run,...(plan.each?{records:`${j.done.size}/${total}`,ok,...(bad.length?{notOk:bad.length}:{})}:{}),...(state==='running'&&each?{secondsLeft:Math.round(each*(total-j.done.size)/1000)}:{}),...(r?.code?{code:r.code,why:r.why}:{}),...(file?{file}:{}),ms:Date.now()-started},text:lines.join('\n')};
+  return {computer:true,head:{state,run:args.run,...(plan.each?{records:`${j.done.size}/${total}`,ok,...(bad.length?{notOk:bad.length}:{})}:{}),...(state==='running'&&each?{secondsLeft:Math.round(each*(total-j.done.size)/(plan.parallel??1)/1000)}:{}),...(r?.code?{code:r.code,why:r.why}:{}),...(file?{file}:{}),ms:Date.now()-started},text:lines.join('\n')};
 }

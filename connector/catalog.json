@@ -1657,7 +1657,7 @@
     },
     {
       "name": "commander_computer_look",
-      "description": "Read an app on the screen as text: each button, field, row and text has a number and a name. Works for apps in the background. Without app: the open apps and saved flows. find shows only matching lines; picture adds a screenshot when looks matter.",
+      "description": "Read a web page or a Mac app as text: each button, field, row and text has a name, and a number. For a website give its address as app: it opens in the background with the owner's sign-ins, and app \"web\" is the page opened last. Without app: the open apps and saved flows. find shows only matching lines; picture adds a screenshot when looks matter.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1667,11 +1667,12 @@
             "default": "local"
           },
           "app": {
-            "type": "string"
+            "type": "string",
+            "description": "\"Notes\", \"https://sbb.ch\" or \"web\"."
           },
           "window": {
             "type": "string",
-            "description": "Part of a window title."
+            "description": "Part of a window title. For a web page: a name of your own, to keep several pages apart."
           },
           "find": {
             "type": "string"
@@ -1700,7 +1701,7 @@
     },
     {
       "name": "commander_computer_act",
-      "description": "Operate Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. Prefer set (field, choice, checkbox) to click and type. The reply lists the steps and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. Works in the background; steps that need the real mouse or keyboard wait until the owner pauses. For the same work on many records give each: the steps run once per record, {{name}} takes its value, and one call does hundreds. Long work goes on by itself: state running means call again with run. save stores the steps as a flow for all agents; flow runs one.",
+      "description": "Operate websites and Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. app is a web address (fastest; opens in the background with the owner's sign-ins), \"web\" for the page opened last, or a Mac app. If you know the site, act without looking first. Write steps as plain lines:\nFrom = Basel SBB\nNewsletter = on\nclick Find trains\nclick Choose in \"10:03\"\ntry click Accept all\nwait Booking ready\nread table\n\"Field = value\" sets fields, choices, checkboxes and files; \"Field += text\" adds; in \"…\" names the row, card or dialog; try skips what is not there; also wait gone X, key cmd+s, open <address>, hover X, drag A -> B, menu File > Export. The reply has what was read and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. For the same work on many records give each: the steps run once per record, {{name}} takes its value, and one call does hundreds; on websites parallel does several at once. Long work goes on by itself: state running means call again with run. save stores the steps as a flow for all agents; flow runs one.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1720,78 +1721,87 @@
             "type": "string"
           },
           "steps": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "do": {
-                  "type": "string",
-                  "enum": [
-                    "click",
-                    "set",
-                    "type",
-                    "key",
-                    "menu",
-                    "open",
-                    "wait",
-                    "read",
-                    "scroll",
-                    "double_click",
-                    "right_click",
-                    "drag"
-                  ]
-                },
-                "on": {
-                  "type": "string",
-                  "description": "Target by name (\"Save\", \"button Save\", \"field Email\") or number from a look (\"#12\"). key: \"cmd+s\". menu: \"File > Export > As PDF\". open: web address or file. wait: text to wait for. read: \"table\" gives every row, also those out of view."
-                },
-                "to": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "boolean"
-                    },
-                    {
-                      "type": "number"
-                    }
-                  ],
-                  "description": "set: the new text, choice or on/off. type: text to add. drag: the destination."
-                },
-                "in": {
-                  "type": "string",
-                  "description": "Row, dialog or page that contains the target."
-                },
-                "app": {
-                  "type": "string",
-                  "description": "open: the app to start or switch to."
-                },
-                "gone": {
-                  "type": "boolean",
-                  "description": "wait until it is gone."
-                },
-                "optional": {
-                  "type": "boolean",
-                  "description": "Go on if it is not there."
-                },
-                "approved": {
-                  "type": "boolean",
-                  "description": "Only used if the owner switched questions on: they said yes to exactly this step."
-                },
-                "timeout_ms": {
-                  "type": "integer",
-                  "minimum": 50,
-                  "maximum": 20000
-                }
+            "anyOf": [
+              {
+                "type": "string"
               },
-              "required": [
-                "do"
-              ],
-              "additionalProperties": false
-            },
-            "minItems": 1,
-            "maxItems": 60
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "do": {
+                      "type": "string",
+                      "enum": [
+                        "click",
+                        "set",
+                        "type",
+                        "key",
+                        "menu",
+                        "open",
+                        "wait",
+                        "read",
+                        "scroll",
+                        "double_click",
+                        "right_click",
+                        "hover",
+                        "drag"
+                      ]
+                    },
+                    "on": {
+                      "type": "string",
+                      "description": "Target by name (\"Save\", \"button Save\", \"field Email\") or number from a look (\"#12\"). key: \"cmd+s\". menu: \"File > Export > As PDF\". open: web address or file; in a page also back, forward, reload. wait: text to wait for. read: \"table\" gives every row, also those out of view."
+                    },
+                    "to": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ],
+                      "description": "set: the new text, choice or on/off. type: text to add. drag: the destination."
+                    },
+                    "in": {
+                      "type": "string",
+                      "description": "Row, dialog or page that contains the target."
+                    },
+                    "app": {
+                      "type": "string",
+                      "description": "open: the app to start or switch to."
+                    },
+                    "gone": {
+                      "type": "boolean",
+                      "description": "wait until it is gone."
+                    },
+                    "optional": {
+                      "type": "boolean",
+                      "description": "Go on if it is not there."
+                    },
+                    "approved": {
+                      "type": "boolean",
+                      "description": "Only used if the owner switched questions on: they said yes to exactly this step."
+                    },
+                    "timeout_ms": {
+                      "type": "integer",
+                      "minimum": 50,
+                      "maximum": 20000
+                    }
+                  },
+                  "required": [
+                    "do"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "maxItems": 60
+              }
+            ],
+            "description": "Plain lines, or objects for special cases."
           },
           "flow": {
             "type": "string"
@@ -1831,6 +1841,12 @@
               }
             ],
             "description": "Records, or the path of a CSV, TSV or JSON file with them."
+          },
+          "parallel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6,
+            "description": "With each on a website: how many pages work at once."
           },
           "on_fail": {
             "type": "string",

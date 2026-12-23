@@ -2,7 +2,7 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';
 export const findChrome=()=>[process.env.CHROMIUM_BIN,'/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'].find(f=>f&&fs.existsSync(f));
 export async function startChrome(exe=findChrome()){
-  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'nc-chrome-')),c=spawn(exe,['--headless=new','--remote-debugging-pipe','--no-sandbox','--no-first-run','--disable-gpu','--disable-dev-shm-usage','--window-size=1280,900','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
+  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'nc-chrome-')),c=spawn(exe,['--headless=new','--remote-debugging-pipe','--no-sandbox','--no-first-run','--disable-gpu','--disable-dev-shm-usage','--window-size=1280,900','--host-resolver-rules=MAP * 127.0.0.1','--no-proxy-server','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
   const waits=new Map(),sessions=new Map();let n=0,rest='';c.stdio[4].setEncoding('utf8');const opened=[];
   c.stdio[4].on('data',d=>{rest+=d;let i;while((i=rest.indexOf('\0'))>=0){const m=JSON.parse(rest.slice(0,i));rest=rest.slice(i+1);
     if(m.id){const w=waits.get(m.id);waits.delete(m.id);m.error?w?.no(new Error(m.error.message)):w?.ok(m.result);}

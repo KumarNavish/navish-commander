@@ -182,7 +182,7 @@ export function stepsOf(text){
     if(/^try /i.test(l)){s.optional=true;s.timeout_ms=1500;l=l.slice(4).trim();}
     const place=t=>{const m=/^(.*\S)\s+in\s+"([^"]+)"$/.exec(t);if(m)s.in=m[2];return m?m[1]:t;},value=v=>{if(/^".*"$/.test(v))try{return JSON.parse(v);}catch{/* a text with quotes */}return v.replace(/\\n/g,'\n');};
     const a=/^(.+?)\s(\+?=)(?:\s(.*))?$/.exec(l);
-    if(a&&!/^(click|wait|open) /i.test(l)){out.push({do:a[2]==='='?'set':'type',on:place(a[1].replace(/^(?:set|type) (?=.)/i,'').trim()),to:value((a[3]??'').trim()),...s});continue;}
+    if(a&&!/^(click|wait) |^open \S*[.:]/i.test(l)){out.push({do:a[2]==='='?'set':'type',on:place(a[1].replace(/^(?:set|type) (?=.)/i,'').trim()),to:value((a[3]??'').trim()),...s});continue;}
     const m=VERB.exec(l);if(!m)throw fail('BAD_STEP',`"${l}" is not a step. A line is "Field = value", or begins with click, wait, read, open, key, scroll, menu, hover or drag`);
     let verb=m[1].toLowerCase().replace(' ','_'),rest=(m[2]??'').trim();
     if(verb==='press')verb=/^((cmd|ctrl|alt|shift|option|control|command)\s*\+\s*)*(\S|return|enter|esc|escape|tab|space|delete|backspace|up|down|left|right|home|end|pageup|pagedown|f\d+)$/i.test(rest)?'key':'click';
@@ -201,7 +201,7 @@ const SETTLE=70;
 /** An action on an element. told: the agent named it by number, so it must still show what the agent saw. */
 export const on=i=>i.told?{ref:i.ref,told:true}:{ref:i.ref};
 export class Run{
-  constructor(h,deadline){this.h=h;this.deadline=deadline;this.items=[];this.front=null;}
+  constructor(h,deadline){this.h=h;this.deadline=deadline;this.items=[];this.front=null;this.wrote=new Map();}
   left(max=1e9){return Math.max(0,Math.min(max,this.deadline-Date.now()));}
   async use(name,{write=true}={}){
     const {apps}=await this.h.ask('apps');const w=plain(name);
@@ -408,7 +408,7 @@ export class Run{
     if(s.do==='key')return this.key(s);
     if(s.do==='scroll')return this.scroll(s,o);
     if(!s.on)throw fail('BAD_STEP',`${s.do} needs on`);
-    if(s.do==='set'){if(s.to===undefined)throw fail('BAD_STEP','set needs to');const i=await this.find(s.on,{...o,verb:'set'});return i?this.setValue(i,s.to,s):null;}
+    if(s.do==='set'){if(s.to===undefined)throw fail('BAD_STEP','set needs to');const i=await this.find(s.on,{...o,verb:'set'});if(!i)return null;const r=await this.setValue(i,s.to,s);if(i.kind!=='slider'&&i.kind!=='stepper')this.wrote.set(i.ref,s.to);return r;}
     if(s.do==='type'){const i=await this.find(s.on,{...o,verb:'type'});return i?this.add(i,s):null;}
     if(s.do==='read'&&/^table\b/i.test(one(s.on)))return this.table(s,o);
     if(s.do==='read'){const i=await this.find(s.on,{...o,verb:'read'});if(!i)return null;return i.pixel||i.kind==='row'||i.bare?i.name:this.text(i);}
@@ -471,7 +471,8 @@ export async function act(args,P,config={}){
   if(typeof steps==='string')steps=stepsOf(steps);if(saved)steps=[...saved.steps,...(steps??[])];
   if(!steps?.length)throw fail('BAD_REQUEST','steps, flow or run');
   if(args.save)flowFile(P,args.save);
-  const plan={app,fresh:!!saved||args.each!==undefined,window:args.window,steps,vars:args.vars,dialogs:{...saved?.dialogs,...args.dialogs},maxChars:args.maxChars,onFail:args.on_fail};
+  const plan={app,fresh:!!saved||args.each!==undefined,window:args.window,steps,vars:args.vars,dialogs:{...saved?.dialogs,...args.dialogs},maxChars:args.maxChars,onFail:args.on_fail,parallel:args.parallel};
+  if(args.parallel>1&&(!args.each||!pageOf(app)))throw fail('BAD_REQUEST','parallel works for records (each) on a web page: app needs an address');
   if(args.each!==undefined){
     plan.each=records(args.each,p=>allowed(p,config));
     // A missing value shows before the first record, not in the middle of the work.
@@ -484,51 +485,71 @@ export async function act(args,P,config={}){
   const out=await perform(plan,P,{deadline:started+(args.timeout_ms??18000)});if(args.save&&out.head.state==='done'){keep();out.head.saved=args.save;}
   out.head.ms=Date.now()-started;return out;
 }
-/** The work itself. note writes the journal of a long run; without it, this is one call. */
-export async function perform(plan,P,{deadline=Infinity,note,from=0,failed=0,stopped=()=>false}={}){
+/** What a step brought, if it is more than the step itself said. A step without a line simply worked. */
+const news=(n,s,r)=>{
+  if(r===null)return `${n+1} skipped, not there: ${short(s)}`;if(s.do==='read')return `${n+1} ${short(s)}: ${r}`;
+  const t=String(r??'');if(!t||/^(background|mouse|there: .*|already so|pressed|waited|confirmed the field|opened .*|.* is open|now \w+:\/\/.*|".*" is gone|answered the dialog)$/s.test(t))return '';
+  const as=plain(t.replace(/^(= |now )/,'').replace(/ \(typed\)$/,'')),to=s.to===undefined?null:plain(typeof s.to==='boolean'?(s.to?'on':'off'):s.to);
+  return to!==null&&(as===to||/^(on|off)$/.test(as)||as===plain(q(String(s.to)))||as==='(hidden)')?'':`${n+1} ${short(s)}: ${t}`;
+};
+/** Does it still show what the agent put in? Then there is nothing to report; if the app changed it, there is. */
+const asSet=(i,to)=>i.kind==='checkbox'||i.kind==='radio'?i.on===(to===true||/^(true|on|yes|1)$/i.test(String(to))):i.secret||plain(i.value)===plain(to);
+const FATAL=/^(STOPPED_BY_OWNER|PAUSED_BY_OWNER|NEEDS_APPROVAL|HELPER_GONE|APP_NOT_RUNNING|APP_BLOCKED|APP_LOOK_ONLY|OUT_OF_TIME)$/;
+/**
+ * The work itself. note writes the journal of a long run; without it, this is one call.
+ * With parallel, several lanes take the records one by one, each in a page of its own. Each record still has its own begin and end in the journal.
+ */
+export async function perform(plan,P,{deadline=Infinity,note,skip=new Set(),failed=0,stopped=()=>false}={}){
   const page=pageOf(plan.app)??(!plan.app&&plan.steps[0]?.do==='open'?pageOf(plan.steps[0].app??plan.steps[0].on):null),w=page?await web():null;
-  const started=Date.now(),h=await Hands.open(P,w),list=plan.each??[null],run=new (w?w.WebRun:Run)(h,Math.min(deadline,started+(plan.limitMs??(note?60000:20000)))),limit=()=>Date.now()+(plan.limitMs??60000);
-  let {app}=plan,first=plan.steps,done=[],error=null,at=-1,before=[],steps=first,k=from,step;
-  run.P=P;run.patient=!!note;run.window=plan.window;run.dialogs=plan.dialogs;
-  try{
-    if(w){run.name=plan.window;run.window=undefined;run.who=(note?'run ':'')+process.pid;await run.start(P);if(app)await run.use(app,{fresh:plan.fresh});if(app&&!run.opened)before=await run.see();}
-    else{const b=await h.ask('begin');run.mode=b.ask;
-      if(app){if(!await run.use(app)){if(first[0].do!=='open')first=[{do:'open',app},...first];}else before=await run.see();}}
-    for(;k<list.length;k++){
-      if(stopped()){error=fail('STOPPED','the run was stopped before this record');break;}
-      if(note){run.deadline=limit();note({begin:k});}
-      const t0=Date.now();done=[];error=null;at=-1;run.reads=[];
-      if(w&&k>from&&page.url&&app)try{await run.use(app,{fresh:true});}catch(e){if(!e.code)throw e;error=e;at=0;steps=first;}      // Each record begins on the page as it is when opened.
-      if(!error)try{steps=list[k]?filled(k===from?first:plan.steps,{...plan.vars,...list[k]}):first;}catch(e){error=e;at=0;}
-      if(!error)for(const [n,s] of steps.entries()){
-        if(run.left()<=0){error=fail('OUT_OF_TIME',note?'the time for this run is over':'the time for this call is over; send the remaining steps in a new call, or give a longer timeout_ms');at=n;break;}
-        const t=Date.now();if(note&&s.do!=='wait'&&s.do!=='read')note({step:n+1,of:steps.length,do:short(s)},false);
-        try{
-          if(s.do==='wait')await run.giveBack();                             // Waiting needs nobody's screen.
-          const r=await run.step(s);if(!before.length&&s.do==='open'&&!w)before=run.items;if(s.do==='read')run.reads.push(r??'');
-          done.push(`${n+1} ${r===null?'skipped, not there':'ok'} ${short(s)}${r&&r!=='background'?': '+r:''}${run.answered?.length?` (answered the dialog ${run.answered.join(', ')})`:''} ${Date.now()-t}ms`);run.answered=null;
-          if(r!==null)await run.settled(s,{last:n===steps.length-1,note:!!note,next:steps[n+1]});
-          if(run.notes?.length)done[done.length-1]+=run.notes.splice(0).map(x=>'\n  '+x).join('');
-        }catch(e){if(!e.code)throw e;error=e;at=n;break;}
+  const started=Date.now(),list=plan.each??[null],limit=()=>Date.now()+(plan.limitMs??60000),todo=list.map((_,k)=>k).filter(k=>!skip.has(k)),begun={n:0};let halt=null;
+  const lane=async number=>{
+    const h=await Hands.open(P,w),run=new (w?w.WebRun:Run)(h,Math.min(deadline,started+(plan.limitMs??(note?60000:20000))));
+    let {app}=plan,first=plan.steps,done=0,said=[],error=null,at=-1,before=[],steps=first,step,used=false;
+    run.P=P;run.patient=!!note;run.window=plan.window;run.dialogs=plan.dialogs;
+    try{
+      if(w){run.name=plan.window?plan.window+(number?' '+(number+1):''):undefined;run.window=undefined;run.who=(note?`run ${number} `:'')+process.pid;await run.start(P);if(app)await run.use(app,{fresh:plan.fresh});if(app&&!run.opened)before=await run.see();}
+      else{const b=await h.ask('begin');run.mode=b.ask;
+        if(app){if(!await run.use(app)){if(first[0].do!=='open')first=[{do:'open',app},...first];}else before=await run.see();}}
+      while(todo.length&&!halt){
+        if(stopped()){error=halt=fail('STOPPED','the run was stopped before this record');break;}
+        const k=todo.shift();begun.n++;if(note){run.deadline=limit();note({begin:k});}
+        const t0=Date.now();done=0;said=[];error=null;at=-1;run.reads=[];
+        if(w&&used&&page.url&&app)try{await run.use(app,{fresh:true});}catch(e){if(!e.code)throw e;error=e;at=0;steps=first;}      // Each record begins on the page as it is when opened.
+        if(!error)try{steps=list[k]?filled(used?plan.steps:first,{...plan.vars,...list[k]}):first;}catch(e){error=e;at=0;}
+        used=true;
+        if(!error)for(const [n,s] of steps.entries()){
+          if(run.left()<=0){error=fail('OUT_OF_TIME',note?'the time for this run is over':'the time for this call is over; send the remaining steps in a new call, or give a longer timeout_ms');at=n;break;}
+          if(note&&s.do!=='wait'&&s.do!=='read')note({step:n+1,of:steps.length,do:short(s),k},false);
+          try{
+            if(s.do==='wait')await run.giveBack();                             // Waiting needs nobody's screen.
+            const r=await run.step(s);if(!before.length&&s.do==='open'&&!w)before=run.items;if(s.do==='read')run.reads.push(r??'');
+            const answered=run.answered?.length?`answered the dialog ${run.answered.join(', ')}`:'';run.answered=null;done++;
+            if(r!==null)await run.settled(s,{last:n===steps.length-1,note:!!note,next:steps[n+1]});
+            said.push(...[news(n,s,r),answered,...(run.notes?.splice(0)??[])].filter(Boolean));
+          }catch(e){if(!e.code)throw e;error=e;at=n;break;}
+        }
+        step=error&&at>=0?short(steps[at]):undefined;
+        if(error&&run.pid&&!w)await h.ask('closeMenu',{pid:run.pid}).catch(()=>{});
+        if(note){
+          // Nothing of this record was done yet if its first step could not even begin.
+          note({end:k,state:error?'failed':'ok',ms:Date.now()-t0,...(run.reads.length?{read:run.reads}:{}),...(error?{step,why:error.message,code:error.code}:{})});
+          if(error)failed++;
+          if(error&&plan.onFail==='next'&&!FATAL.test(error.code)){error=null;if(failed>=10&&failed>begun.n*0.5)error=fail('TOO_MANY_FAILURES',`${failed} records failed; the steps do not fit`);}
+        }
+        if(error){halt??=error;break;}
       }
-      step=error&&at>=0?short(steps[at]):undefined;
-      if(error&&run.pid&&!w)await h.ask('closeMenu',{pid:run.pid}).catch(()=>{});
-      if(note){
-        // Nothing of this record was done yet if its first step could not even begin.
-        note({end:k,state:error?'failed':'ok',ms:Date.now()-t0,...(run.reads.length?{read:run.reads}:{}),...(error?{step,why:error.message,code:error.code}:{})});
-        const go=error&&plan.onFail==='next'&&!/^(STOPPED_BY_OWNER|PAUSED_BY_OWNER|NEEDS_APPROVAL|HELPER_GONE|APP_NOT_RUNNING|APP_BLOCKED|APP_LOOK_ONLY|OUT_OF_TIME)$/.test(error.code);
-        if(error)failed++;if(go){error=null;if(failed>=10&&failed>(k-from+1)*0.5){error=fail('TOO_MANY_FAILURES',`${failed} records failed; the steps do not fit`);break;}}
+      await run.giveBack();
+      let after=[],shown='';
+      if(run.pid&&(!note||error&&error===halt||!plan.each)){
+        // Let slow reactions of the app arrive before the answer: a dialog, a new text.
+        if(!error&&steps.at(-1).do!=='wait')await run.rest();
+        after=await run.see().catch(()=>[]);const own=run.wrote,d=error||run.moved?.(before)?null:difference(before,own.size?after.map(i=>own.has(i.ref)&&asSet(i,own.get(i.ref))?before.find(b=>b.ref===i.ref)??i:i):after);await h.ask('told',{refs:after.map(i=>i.ref)}).catch(()=>{});
+        shown=d===null?(error?'Screen now:\n':'New screen:\n')+await show(run,after,{max:plan.maxChars??5000,dialog:!!error}):d.length?(own.size?'Also changed:\n':'Changed:\n')+d.slice(0,60).join('\n')+(d.length>60?`\n… ${d.length-60} more`:''):own.size?'Nothing else changed.':'Nothing visible changed.';
       }
-      if(error)break;
-    }
-    await run.giveBack();
-    let after=[],shown='';
-    if(run.pid&&(!note||error||!plan.each)){
-      // Let slow reactions of the app arrive before the answer: a dialog, a new text.
-      if(!error&&steps.at(-1).do!=='wait')await run.rest();
-      after=await run.see().catch(()=>[]);const d=error||run.moved?.(before)?null:difference(before,run.wrote?after.map(i=>run.wrote.has(i.ref)?before.find(b=>b.ref===i.ref)??i:i):after);await h.ask('told',{refs:after.map(i=>i.ref)}).catch(()=>{});
-      shown=d===null?(error?'Screen now:\n':'New screen:\n')+await show(run,after,{max:plan.maxChars??5000,dialog:!!error}):d.length?(run.wrote?.size?'Also changed:\n':'Changed:\n')+d.slice(0,60).join('\n')+(d.length>60?`\n… ${d.length-60} more`:''):run.wrote?.size?'Nothing else changed.':'Nothing visible changed.';
-    }
-    return {computer:true,head:{state:error?(error.code==='NEEDS_APPROVAL'?'needs_approval':'stopped'):'done',steps:`${done.length}/${steps.length}`,ms:Date.now()-started,...(error?{at:at+1,step,code:error.code,why:error.message}:{}),...(w&&run.app?{app:run.app.name}:{}),...(run.windows?.length?{window:run.windows[0].title}:{})},text:[...done,shown].filter(Boolean).join('\n')};
-  }finally{run.end?.();h.close();}
+      return {error,out:{computer:true,head:{state:error?(error.code==='NEEDS_APPROVAL'?'needs_approval':'stopped'):'done',steps:`${done}/${steps.length}`,ms:Date.now()-started,...(error?{at:at+1,step,code:error.code,why:error.message}:{}),...(w&&run.app?{app:run.app.name}:{}),...(run.windows?.length?{window:run.windows[0].title}:{})},text:[...said,shown].filter(Boolean).join('\n')}};
+    }finally{run.end?.();h.close();}
+  };
+  const lanes=note&&w?Math.min(plan.parallel??1,todo.length,6):1,all=await Promise.allSettled(Array.from({length:Math.max(1,lanes)},(_,n)=>lane(n).catch(e=>{halt??=e;throw e;})));
+  const crash=all.find(r=>r.status==='rejected'),ends=all.filter(r=>r.status==='fulfilled').map(r=>r.value);if(crash)throw crash.reason;
+  return (ends.find(e=>e.error&&e.error===halt)??ends.find(e=>e.error)??ends[0]).out;
 }

@@ -24,9 +24,9 @@ const rules=P=>{let j={};try{j=JSON.parse(fs.readFileSync(helperPaths(P).policy,
 
 export class WebRun extends Run{
   async start(P){
-    this.web=true;this.P=P;this.rules=rules(P);this.mode=this.rules.ask;this.notes=[];this.wrote=new Set();
+    this.web=true;this.P=P;this.rules=rules(P);this.mode=this.rules.ask;this.notes=[];
     // Stop in the menu bar of the Mac helper holds here as well.
-    if(!process.env.NAVISH_WEB_SOCKET)this.sign=await dial(helperPaths(P).socket).then(s=>{s.on('error',()=>{});let rest='',wait=[];s.setEncoding('utf8');s.on('data',d=>{rest+=d;let i;while((i=rest.indexOf('\n'))>=0){const m=JSON.parse(rest.slice(0,i));rest=rest.slice(i+1);wait.shift()?.(m);}});s.on('close',()=>{for(const w of wait)w({ok:true});wait=[];this.sign=null;});
+    this.sign=await dial(helperPaths(P).socket).then(s=>{s.on('error',()=>{});let rest='',wait=[];s.setEncoding('utf8');s.on('data',d=>{rest+=d;let i;while((i=rest.indexOf('\n'))>=0){const m=JSON.parse(rest.slice(0,i));rest=rest.slice(i+1);wait.shift()?.(m);}});s.on('close',()=>{for(const w of wait)w({ok:true});wait=[];this.sign=null;});
       return {ask:()=>new Promise(ok=>{wait.push(ok);s.write('{"op":"begin","id":1}\n');}),close:()=>s.destroy()};}).catch(()=>null);
     await this.stopped();
   }
@@ -109,8 +109,7 @@ export class WebRun extends Run{
     this.secret(i);const add=String(s.to);let r=await this.h.ask('set',{...on(i),value:add,end:true});if(r.rich)r={now:(await this.typed(i,add,true)).text};
     return i.secret||String(r.now??'').includes(add)?'background':`now ${q(String(r.now??'').slice(-160))}`;
   }
-  async setValue(i,to,s){const r=await this.put(i,to,s);if(i.kind!=='slider')this.wrote.add(i.ref);return r;}
-  async put(i,to,s){
+  async setValue(i,to,s){
     this.secret(i);const want=typeof to==='boolean'||typeof to==='number'?to:String(to),text=String(want);
     if(i.kind==='checkbox'||i.kind==='radio'){const yes=want===true||/^(true|on|yes|1)$/i.test(text);if(yes)await this.guard(i.name,i.kind,s,i);const r=await this.h.ask('check',{...on(i),want:yes});return r.already?'already so':`now ${yes?'on':'off'}`;}
     if(i.kind==='slider'||i.kind==='stepper'){const r=await this.h.ask('slide',{...on(i),value:text});return 'now '+r.now;}

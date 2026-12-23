@@ -13,12 +13,12 @@ test('one call fills a form, answers the dialog and reports what changed',async(
   const l=await lab();try{
     const r=await l.run([{do:'set',on:'Name',to:'Navish'},{do:'set',on:'field Email',to:'n@b.ch'},{do:'set',on:'Country',to:'Germany'},{do:'set',on:'Send me news',to:true},{do:'click',on:'Save'},{do:'click',on:'Keep'},{do:'wait',on:'Profile saved'}]);
     assert.equal(r.head.state,'done',JSON.stringify(r));assert.equal(r.head.steps,'7/7');assert.deepEqual([l.state.name,l.state.mail,l.state.country,l.state.news,l.state.status],['Navish','n@b.ch','Germany',true,'Profile saved']);
-    assert.match(r.text,/~ #3 field Name = "Navish"/);assert.match(r.text,/checkbox Send me news \[on\]/);assert.doesNotMatch(r.text,/Load report/,'only changes are shown');
+    assert.match(r.text,/^Also changed:\n~ #14 "Profile saved"$/,'what the agent put in itself is not repeated');assert.doesNotMatch(r.text,/Load report/,'only changes are shown');
     assert.ok(!l.calls.some(c=>['mouse','key','text','activate'].includes(c.op)),'nothing touched the real mouse or keyboard');
   }finally{await l.end();}
 });
 test('set is safe to repeat: a box that is already on stays on',async()=>{
-  const l=await lab();try{await l.run([{do:'set',on:'Send me news',to:true}]);const r=await l.run([{do:'set',on:'Send me news',to:true}]);assert.equal(l.state.news,true);assert.match(r.text,/already so/);}finally{await l.end();}
+  const l=await lab();try{await l.run([{do:'set',on:'Send me news',to:true}]);const r=await l.run([{do:'set',on:'Send me news',to:true}]);assert.equal(l.state.news,true);assert.match(r.text,/Nothing else changed/);}finally{await l.end();}
 });
 test('agents have full access: nothing asks unless the owner switched it on',async()=>{
   const l=await lab();try{
@@ -135,7 +135,7 @@ test('a table is read whole; a long one goes to a file',async()=>{
 test('records come from a list or a file, and mistakes in them show before the work begins',async()=>{
   assert.deepEqual(table('a;b\n"x; ""y""";2\n\n3;4\r\n'),[['a','b'],['x; "y"','2'],['3','4']]);assert.throws(()=>table('a,b\n"x'),{code:'BAD_TABLE'});assert.throws(()=>records([]),{code:'BAD_TABLE'});
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'nc-rec-')),file=path.join(root,'p.csv');fs.writeFileSync(file,'\uFEFFname,city\nZoë,Basel\n"M, A",Bern\n');assert.deepEqual(records(file),[{name:'Zoë',city:'Basel'},{name:'M, A',city:'Bern'}]);
-  fs.writeFileSync(path.join(root,'journal.jsonl'),'{"begin":0}\n{"end":0,"state":"ok"}\n{"begin":1}\n{"step":2,"of":3,"do":"click"}\n{"begi');const j=journal(root);assert.equal(j.open,1);assert.equal(j.step.step,2);fs.rmSync(root,{recursive:true,force:true});
+  fs.writeFileSync(path.join(root,'journal.jsonl'),'{"begin":0}\n{"end":0,"state":"ok"}\n{"begin":1}\n{"step":2,"of":3,"do":"click"}\n{"begi');const j=journal(root);assert.deepEqual([...j.open.keys()],[1]);assert.equal(j.open.get(1).step,2);fs.rmSync(root,{recursive:true,force:true});
   const l=await lab();try{await assert.rejects(l.run([{do:'set',on:'Name',to:'{{name}}'}],{each:[{name:'a'},{nam:'b'}]}),/record 2 has no value for name/);assert.equal(l.state.name,'');}finally{await l.end();}
 });
 test('a run over many records survives the death of its process and does nothing twice',async()=>{
