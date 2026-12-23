@@ -2,7 +2,7 @@ import net from 'node:net';
 /** Computer use inside web pages, with a real Chrome that has an empty profile. Without a Chrome on this computer only the small parts are tested. */
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {setTimeout as sleep} from 'node:timers/promises';
 import {findChrome,startChrome} from './fixtures/chrome.mjs';import {startApp} from './fixtures/web-app.mjs';
-import {act,look,pageOf,stepsOf} from '../runtime/app/src/computer.mjs';import {serve} from '../runtime/app/src/web-hands.mjs';import {ensureBase,paths} from '../runtime/app/src/config.mjs';
+import {act,look,pageOf,stepsOf} from '../runtime/app/src/computer.mjs';import {ego,serve} from '../runtime/app/src/web-hands.mjs';import {ensureBase,paths} from '../runtime/app/src/config.mjs';
 const skip=findChrome()?false:'no Chrome on this computer';
 async function lab(){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'nc-web-')),socket=path.join(root,'w.sock'),chrome=await startChrome(),app=await startApp(),s=serve({socket,browser:chrome});assert.ok(await s.ready);
@@ -21,6 +21,14 @@ test('steps can be plain lines',()=>{
 test('an address or "web" means a page, everything else a Mac app',()=>{
   assert.deepEqual(['https://a.ch/x','www.sbb.ch','sbb.ch/en','localhost:3000','web','web sbb.ch','browser','ego browser'].map(pageOf),[{url:'https://a.ch/x'},{url:'https://www.sbb.ch'},{url:'https://sbb.ch/en'},{url:'http://localhost:3000'},{},{name:'sbb.ch'},{},{}]);
   for(const app of ['Notes','com.apple.Notes','Google Chrome','T3 Code','Webex','pid 12','ego lite',undefined])assert.equal(pageOf(app),null,app);
+});
+test('pages of a crashed helper are closed; pages of the owner and of another living version stay',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nc-ego-')),socket=path.join(dir,'web-new.sock'),other=net.createServer(()=>{});await new Promise(ok=>other.listen(path.join(dir,'web-old.sock'),ok));
+  fs.writeFileSync(path.join(dir,'web-old.sock.space'),'Commander living');const finished=[],spaces=[['Commander crashed','agent'],['Commander living','agent'],['Commander shown','agentDelegatedToUser'],['Taxes','user'],['Other work','agent']].map(([name,ownership])=>({name,ownership}));
+  const page={label:'p1',cdp:async()=>({}),events:async()=>[],close:async()=>{}},space=name=>({page:()=>page,newPage:async()=>page,tabs:async()=>[],finish:async()=>{finished.push(name);}}),api={listTaskSpaces:async()=>spaces,useTaskSpace:async n=>space(n),createTaskSpace:async n=>space(n)};
+  try{const b=ego(api,{socket});await b.newTab();assert.deepEqual(finished,['Commander crashed']);assert.match(fs.readFileSync(socket+'.space','utf8'),/^Commander \d/);await b.close();assert.ok(!fs.existsSync(socket+'.space'));
+    finished.length=0;fs.rmSync(path.join(dir,'web-old.sock.space'));await ego(api,{socket}).newTab();assert.deepEqual(finished,[],'while a version without a name lives, nothing is closed');
+  }finally{other.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
 test('one call works every kind of control on a page',{skip},async()=>{
   const l=await lab();try{const f=path.join(l.root,'letter.pdf');fs.writeFileSync(f,'x');

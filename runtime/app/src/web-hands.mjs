@@ -204,20 +204,24 @@ export function serve({socket,browser,idleMs=600000,max=8}){
 }
 
 /** Ego lite: a browser made for people and agents together, with the owner's sign-ins. All pages live in one space of their own, behind whatever the owner does. */
-export function ego({createTaskSpace,useTaskSpace,listTaskSpaces},name='Commander'){
-  let task=null,known=new Set();
+export function ego({createTaskSpace,useTaskSpace,listTaskSpaces},{name='Commander',socket}={}){
+  let task=null,known=new Set();const note=socket?socket+'.space':null;
   const wrap=page=>({page,cdp:(m,p={},o)=>page.cdp(m,p,o),events:async()=>await page.events()??[],dialog:(yes,text)=>yes?page.acceptDialog(text):page.dismissDialog(),close:()=>page.close()});
   const space=async()=>{
-    // What a crashed process of ours left behind. The number in the name says whose it was; another version may still be at work.
-    const dead=n=>{const pid=Number(new RegExp(`^${name} .* \\((\\d+)\\)$`).exec(String(n??''))?.[1]);if(!pid)return false;try{process.kill(pid,0);return false;}catch(e){return e.code==='ESRCH';}};
-    for(const s of await listTaskSpaces())if(dead(s.name)&&s.ownership!=='user'&&s.ownership!=='agentDelegatedToUser')await useTaskSpace(s.name).then(t=>t.finish({keep:[]})).catch(()=>{});
-    return createTaskSpace(`${name} ${new Date().toISOString().slice(5,19).replace('T',' ')} (${process.pid})`);
+    // What a crashed helper left behind is closed. Each helper writes the name of its space next to its socket; a space of a living one, perhaps of another version, stays.
+    if(note)try{
+      const dir=path.dirname(socket),live=new Set();
+      const alive=file=>new Promise(ok=>{const c=net.connect(file);c.once('connect',()=>{c.destroy();ok(true);});c.once('error',()=>ok(false));});let unknown=false;
+      for(const f of fs.readdirSync(dir).filter(f=>/^web-.*\.sock$/.test(f))){const file=path.join(dir,f);if(file===socket||!await alive(file))continue;try{live.add(fs.readFileSync(file+'.space','utf8'));}catch{unknown=true;/* 1.10.0-rc.1 wrote no name */}}
+      if(!unknown)for(const s of await listTaskSpaces())if(String(s.name??'').startsWith(name+' ')&&!live.has(s.name)&&s.ownership==='agent')await useTaskSpace(s.name).then(t=>t.finish({keep:[]})).catch(()=>{});
+    }catch{/* cleaning up can wait */}
+    const own=`${name} ${new Date().toISOString().slice(5,23).replace('T',' ')}`;if(note)fs.writeFileSync(note,own,{mode:0o600});return createTaskSpace(own);
   };
   return {
     async newTab(){let p;if(!task){task=await space();p=task.page('p1');}else p=await task.newPage();known.add(p.label);return wrap(p);},
     async popup(){for(const t of await task.tabs())if(t.label&&!known.has(t.label)){known.add(t.label);return wrap(task.page(t.label));}return null;},
-    async close(){if(task)await task.finish({keep:[]});},
+    async close(){if(note)fs.rmSync(note,{force:true});if(task)await task.finish({keep:[]});},
   };
 }
 /** Entry point inside ego lite's Node. */
-export async function main(api,{socket,idleMs}){const s=serve({socket,browser:ego(api),idleMs});if(!await s.ready)return false;await s.done;return true;}
+export async function main(api,{socket,idleMs}){const s=serve({socket,browser:ego(api,{socket}),idleMs});if(!await s.ready)return false;await s.done;return true;}
