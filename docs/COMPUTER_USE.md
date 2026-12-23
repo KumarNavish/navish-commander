@@ -106,7 +106,19 @@ Windows in other spaces are reached with a call that Apple does not document (`_
 
 All on 23 December 2026 on an M1 with 16 GB that was busy with other work.
 
-**Speed.** Load average 16 to 28, one run each, the same agent (Claude) and the same task: a travel form on a local page in Chrome with eight actions and a 0.7 s delay.
+**Speed on a website.** Load average about 11, one run each, the same agent (Claude) and the same task: a booking on a local page in ego lite with seven actions and a search that takes the page 0.7 s. The clock runs from the first request to the last answer.
+
+| Way | Rounds | Wall clock | Of this in Commander |
+|---|---|---|---|
+| Picture, one action at a place in the picture, next picture | 8 | 21.4 s | 6.2 s |
+| One look, then all steps in one call | 2 | 3.8 s | 1.2 s |
+| Saved flow | 1 | 1.0 s | 1.0 s |
+
+Both ways use the same fast engine, so the first one is faster here than in the older table below. The time that the agent needs before its first request is not in the table; it is 2 to 3 s for each way and matters most for the saved flow. What remains is almost only the agent itself (about 2.5 s for each round) and the page.
+
+**The same booking for 60 records** (`each` with `parallel: 6`, 480 steps): 19.9 s, 60 of 60 right. One after the other with pictures this would take about 20 minutes; that is calculated from the table and not measured.
+
+**Speed in a Chrome window, through macOS (version 1.8).** Load average 16 to 28, one run each, the same agent (Claude) and the same task: a travel form on a local page in Chrome with eight actions and a 0.7 s delay.
 
 | Way | Rounds | Wall clock |
 |---|---|---|
