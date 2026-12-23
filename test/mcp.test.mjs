@@ -19,14 +19,14 @@ test('MCP handshake, exact device discovery, strict schema, and replay-safe file
   const lab=workspace(),c=await connect(lab);
   try {
     assert.ok((await c.call('commander_devices',{})).devices.some(d=>d.id==='local'));
-    const list=await c.client.listTools();assert.equal(list.tools.length,35);
+    const list=await c.client.listTools();assert.equal(list.tools.length,37);
     assert.equal(list.tools.find(x=>x.name==='commander_write_file').annotations.destructiveHint,true);
     const args={device:'local',callId:'write-once',path:lab.root+'/effect',content:'once',mode:'append'};
     assert.equal((await c.call('commander_write_file',args)).state,'completed');
     assert.equal((await c.call('commander_write_file',args)).state,'completed');
     assert.equal(fs.readFileSync(args.path,'utf8'),'once');
     const conflict=await c.call('commander_write_file',{...args,content:'twice'});assert.equal(conflict.state,'failed');
-    const bad=await c.client.callTool({name:'commander_start_process',arguments:{device:'local',callId:'bad',command:'false'}});
+    const bad=await c.client.callTool({name:'commander_start_process',arguments:{device:'local',callId:'bad',command:'true',shell:'/bin/sh'}});
     assert.equal(bad.isError,true);
     const unsafe=await c.call('commander_browser_workflow',{device:'local',callId:'invalid-browser',sessionId:'invalid-browser',phaseId:'main',goal:'Invalid plan must not dispatch',allowedOrigins:['https://example.com'],allowedMutations:[],workflow:{steps:[{action:'open',url:'https://example.com'}],final:{url:'https://example.com'}}});
     assert.equal(unsafe.state,'failed');assert.match(unsafe.reason,/MUTATION_NOT_ALLOWED/);

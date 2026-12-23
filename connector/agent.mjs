@@ -1,14 +1,21 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {executeJournaledJob} from './journal.mjs';
-import {runChannelAgent} from './channel-agent.mjs';
+import {askOwner} from './ask-owner.mjs';
+import {executeJournaledJob,compactJournal} from './journal.mjs';
+import {toolResult} from './queue.mjs';
+import {runChannelAgent,DEFAULT_CHANNEL_MAX_INFLIGHT,MAX_CHANNEL_INFLIGHT_LIMIT} from './channel-agent.mjs';
 import {boundResultEnvelope} from './result-envelope.mjs';
+import {presentResponse} from '../runtime/app/src/present.mjs';
 import {acquireBridgeLock} from '../runtime/app/src/control-lock.mjs';
 import {closeStateTransactions} from '../runtime/app/src/state-lock.mjs';
-import catalog from './catalog.json' with {type:'json'};
+import shipped from './catalog.json' with {type:'json'};
+
+// The installed server says which tools there are. The shipped list only helps until it has answered.
+let TOOLS=new Map(shipped.tools.map(t=>[t.name,t]));
 
 // Dying silently is the one failure the operator cannot diagnose. Record it,
 // then exit so launchd restarts a clean process rather than continuing on
@@ -19,64 +26,135 @@ const config=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
 if(!/^https:\/\/[^/]+$/.test(config.origin)||!config.agentToken||!path.isAbsolute(config.stateDir)||!path.isAbsolute(config.server))throw Error('INVALID_AGENT_CONFIG');
 fs.mkdirSync(config.stateDir,{recursive:true,mode:0o700});
 const release=acquireBridgeLock({stateRoot:config.stateDir});
-const inflight=new Map();let stopping=false;
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const inflight=new Map(),shutdown=new AbortController();
+const stopped=()=>shutdown.signal.aborted;
+const stop=()=>shutdown.abort();
+process.on('SIGTERM',stop);process.on('SIGINT',stop);
+async function sleep(ms){
+  try{await delay(ms,undefined,{signal:shutdown.signal});}
+  catch(error){if(error.name!=='AbortError')throw error;}
+}
+class OwnedStdioTransport extends StdioClientTransport {
+  close(){return this.closing??=super.close();}
+}
 // A slow start, or a stdio child that dies later, must not end the agent and
 // must not leave it holding the channel open against a server it can no longer
 // reach. Reconnect instead, single-flight so concurrent jobs never race up
 // competing servers against the same state directory.
 let client=null,connecting=null;
 async function openLocalServer(){
-  for(let delay=1000;;delay=Math.min(delay*2,60000)){
+  for(let backoff=1000;!stopped();backoff=Math.min(backoff*2,60000)){
     const c=new Client({name:'navish-private-connector-agent',version:'1.0.0'});
-    const t=new StdioClientTransport({command:process.execPath,args:[config.server],env:process.env,stderr:'pipe'});
+    const t=new OwnedStdioTransport({command:process.execPath,args:[config.server],env:{...process.env,NAVISH_RESULT_FORMAT:'structured'},stderr:'pipe'});
     t.stderr?.resume();
-    try{await c.connect(t,{timeout:120000});c.onclose=()=>{if(client===c)client=null;};return c;}
+    try{
+      await c.connect(t,{timeout:120000,signal:shutdown.signal});
+      c.onclose=()=>{if(client===c)client=null;};
+      console.error(JSON.stringify({event:'local-server-ready',runtimeVersion:c.getServerVersion()?.version??null}));
+      return c;
+    }
     catch(e){
-      console.error(JSON.stringify({event:'local-server-unavailable',code:e.message,retryInMs:delay}));
-      try{await c.close();}catch{}
-      if(stopping)throw e;
-      await sleep(delay);
+      try{await t.close();}catch{}
+      if(stopped())break;
+      console.error(JSON.stringify({event:'local-server-unavailable',code:e.message,retryInMs:backoff}));
+      await sleep(backoff);
     }
   }
+  throw Error('AGENT_STOPPED');
 }
 function localServer(){
   if(client)return Promise.resolve(client);
   connecting??=openLocalServer().then(c=>{client=c;connecting=null;return c;},e=>{connecting=null;throw e;});
   return connecting;
 }
-await localServer();
-async function request(endpoint,data){
+/** Tools, version and instructions of the server on this computer. Every hosted front door shows exactly this. */
+async function liveCatalog(){
+  const c=await localServer(),{tools}=await c.listTools();TOOLS=new Map(tools.map(t=>[t.name,t]));
+  return {version:c.getServerVersion()?.version??shipped.version,instructions:c.getInstructions()?.slice(0,4000),tools};
+}
+async function request(endpoint,data,signal){
   const r=await fetch(config.origin+endpoint,{method:data?'POST':'GET',headers:{authorization:'Bearer '+config.agentToken,...(data?{'content-type':'application/json'}:{})},
-    ...(data?{body:JSON.stringify(data)}:{}),signal:AbortSignal.timeout(30000)});
+    ...(data?{body:JSON.stringify(data)}:{}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)});
   if(!r.ok)throw Error('RELAY_HTTP_'+r.status);
   return r.json();
 }
-const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope(result,262144)))=>{
-  const tool=catalog.tools.find(t=>t.name===job.name);
-  if(!tool)throw Error('UNKNOWN_JOB_TOOL');
+const parsedMaxInflight=Number(config.maxInflight??process.env.NAVISH_CONNECTOR_MAX_INFLIGHT??DEFAULT_CHANNEL_MAX_INFLIGHT);
+const maxInflight=Number.isInteger(parsedMaxInflight)?Math.min(Math.max(1,parsedMaxInflight),MAX_CHANNEL_INFLIGHT_LIMIT):DEFAULT_CHANNEL_MAX_INFLIGHT;
+const reservedReadSlots=maxInflight>=8?Math.min(4,Math.floor(maxInflight/4)):0;
+const maxMutatingCalls=maxInflight-reservedReadSlots;
+
+// Bounded read-priority JSON-RPC scheduler over the pipelined stdio transport:
+// fast read-only calls bypass queued mutations and never block behind slow
+// mutating calls, while keeping total in-flight local calls bounded.
+let activeCalls=0,activeMutations=0;
+const readWaiters=[],mutationWaiters=[];
+function pumpCallWaiters(){
+  while(activeCalls<maxInflight&&readWaiters.length){
+    activeCalls++;
+    readWaiters.shift()();
+  }
+  while(activeCalls<maxInflight&&activeMutations<maxMutatingCalls&&mutationWaiters.length){
+    activeCalls++;
+    activeMutations++;
+    mutationWaiters.shift()();
+  }
+}
+async function scheduleLocalCall(mutating,fn){
+  if(!mutating){
+    if(activeCalls>=maxInflight)await new Promise(resolve=>readWaiters.push(resolve));
+    else activeCalls++;
+  }else{
+    if(activeCalls>=maxInflight||activeMutations>=maxMutatingCalls)await new Promise(resolve=>mutationWaiters.push(resolve));
+    else{activeCalls++;activeMutations++;}
+  }
+  try{return await fn();}
+  finally{
+    activeCalls--;
+    if(mutating)activeMutations--;
+    pumpCallWaiters();
+  }
+}
+
+const executeJob=(job,upload=result=>request('/agent/result',boundResultEnvelope(result,262144,presentResponse)))=>{
+  const tool=TOOLS.get(job.name);
+  if(!tool)return upload({id:job.id,fingerprint:job.fingerprint,response:toolResult({state:'failed',code:'UNKNOWN_TOOL',dispatched:false,retrySafe:false,operationId:job.id},true)});
+  const mutating=tool.annotations?.readOnlyHint!==true;
   // Recovery semantics come from the installed catalog, never a relay flag.
-  return executeJournaledJob({job:{...job,mutating:tool.annotations?.readOnlyHint!==true},stateDir:config.stateDir,
-    call:async(name,args)=>(await localServer()).callTool({name,arguments:args},undefined,{timeout:120000}),upload});
+  return executeJournaledJob({job:{...job,mutating},stateDir:config.stateDir,
+    call:(name,args)=>scheduleLocalCall(mutating,async()=>(await localServer()).callTool({name,arguments:args},undefined,{timeout:120000})),upload});
 };
-const stop=()=>{stopping=true;};process.on('SIGTERM',stop);process.on('SIGINT',stop);
+// Periodic background compaction of expired/oversized completed read-only
+// journal entries (never touches active, queued, mutating, or uncertain records).
+const compact=()=>{
+  if(stopped())return;
+  compactJournal({stateDir:config.stateDir}).then(summary=>{
+    if(summary.removed||summary.compressed)console.error(JSON.stringify({event:'journal-compacted',...summary}));
+  }).catch(()=>{});
+};
+const compactionTimer=setInterval(compact,60*60*1000);
+compactionTimer.unref?.();
+setTimeout(compact,5*60*1000).unref();
+
 let heartbeat=0,backoff=1000;
 try{
-  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped:()=>stopping});
-  else while(!stopping){
+  await localServer();
+  if(config.channelOrigin)await runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob,stopped,signal:shutdown.signal,maxInflight,present:presentResponse,catalog:liveCatalog,approve:askOwner});
+  else while(!stopped()){
     try{
-      if(Date.now()-heartbeat>60000){await request('/agent/heartbeat',{});heartbeat=Date.now();}
-      if(inflight.size>=4){await Promise.race(inflight.values());continue;}
-      const {jobs}=await request('/agent/poll');
+      if(Date.now()-heartbeat>60000){await request('/agent/heartbeat',{},shutdown.signal);heartbeat=Date.now();}
+      if(inflight.size>=maxInflight){await Promise.race(inflight.values());continue;}
+      const {jobs}=await request('/agent/poll',undefined,shutdown.signal);
       for(const job of jobs??[]){
-        if(inflight.has(job.id)||inflight.size>=4)continue;
+        if(stopped())break;
+        if(inflight.has(job.id)||inflight.size>=maxInflight)continue;
         const p=executeJob(job).catch(e=>console.error(JSON.stringify({event:'job-not-acknowledged',id:job.id,code:e.message}))).finally(()=>inflight.delete(job.id));
         inflight.set(job.id,p);
       }
       backoff=1000;
       // An already-running pending job must not create a tight network loop.
-      if(jobs?.length)await new Promise(r=>setTimeout(r,500));
-    }catch(e){console.error(JSON.stringify({event:'relay-unavailable',code:e.message,retryInMs:backoff}));await new Promise(r=>setTimeout(r,backoff));backoff=Math.min(backoff*2,60000);}
+      if(jobs?.length)await sleep(500);
+    }catch(e){if(stopped())break;console.error(JSON.stringify({event:'relay-unavailable',code:e.message,retryInMs:backoff}));await sleep(backoff);backoff=Math.min(backoff*2,60000);}
   }
   await Promise.allSettled(inflight.values());
-}finally{try{await client?.close();}catch{}release();closeStateTransactions();}
+}catch(error){if(!stopped()||error.message!=='AGENT_STOPPED')throw error;}
+finally{clearInterval(compactionTimer);try{await client?.close();}catch{}release();closeStateTransactions();}

@@ -108,19 +108,108 @@ test('graceful stop does not require a WebSocket close event',async()=>{
   }finally{clearTimeout(cleanup);}
 });
 
+test('a disconnected generation drains before accepting more jobs and never sends to the new socket',async()=>{
+  const shutdown=new AbortController(),sockets=[],uploads=[];
+  let release,started,finished;
+  const running=new Promise(resolve=>{release=resolve;});
+  const firstStarted=new Promise(resolve=>{started=resolve;});
+  const secondFinished=new Promise(resolve=>{finished=resolve;});
+  class Socket extends EventTarget {
+    readyState=0;
+    constructor(){
+      super();sockets.push(this);
+      queueMicrotask(()=>{this.readyState=1;this.dispatchEvent(new Event('open'));});
+    }
+    send(raw){
+      const message=JSON.parse(raw);
+      if(message.type==='ready'){
+        this.message({type:'ready'});
+        this.message({type:'job',job:{id:sockets.length===1?'old':'new'}});
+      }
+      if(message.type==='result'){
+        uploads.push(message.id);
+        this.message({type:'ack',id:message.id});
+      }
+    }
+    message(value){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(value)}));}
+    close(){this.readyState=3;this.dispatchEvent(new Event('close'));}
+  }
+  const agent=runChannelAgent({origin:'https://channel.example',token:'t'.repeat(64),WebSocketImpl:Socket,
+    stopped:()=>shutdown.signal.aborted,signal:shutdown.signal,log:()=>{},
+    executeJob:async(job,upload)=>{
+      if(job.id==='old'){started();await running;}
+      await upload({id:job.id,fingerprint:'fixture',response:toolResult({state:'completed'})});
+      if(job.id==='new')finished();
+    }});
+  const deadline=setTimeout(()=>{shutdown.abort();started();finished();},6000);
+  try{
+    await firstStarted;
+    sockets[0].close();
+    await delay(1200);
+    assert.equal(sockets.length,1);
+    release();
+    await secondFinished;
+    assert.equal(uploads.length,1);
+    assert.deepEqual(uploads,['new']);
+  }finally{clearTimeout(deadline);release();shutdown.abort();await agent;}
+});
+
+test('channel agent advertises configurable maxInflight (>4) and executes concurrent jobs without disconnecting',async()=>{
+  const shutdown=new AbortController(),uploads=[],readyMessages=[];
+  let active=0,maxObserved=0,doneCount=0,allDone;
+  const completed=new Promise(resolve=>{allDone=resolve;});
+  class ConcurrentSocket extends EventTarget {
+    readyState=0;
+    constructor(){
+      super();
+      queueMicrotask(()=>{this.readyState=1;this.dispatchEvent(new Event('open'));});
+    }
+    send(raw){
+      const msg=JSON.parse(raw);
+      if(msg.type==='ready'){
+        readyMessages.push(msg);
+        this.message({type:'ready',maxInflight:msg.maxInflight});
+        for(let i=0;i<12;i++)this.message({type:'job',job:{id:'job-'+i}});
+      }
+      if(msg.type==='result'){
+        uploads.push(msg.id);
+        this.message({type:'ack',id:msg.id});
+      }
+    }
+    message(value){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(value)}));}
+    close(){this.readyState=3;this.dispatchEvent(new Event('close'));}
+  }
+  const agent=runChannelAgent({origin:'https://channel.example',token:'t'.repeat(64),maxInflight:16,WebSocketImpl:ConcurrentSocket,
+    stopped:()=>shutdown.signal.aborted,signal:shutdown.signal,log:()=>{},
+    executeJob:async(job,upload)=>{
+      active++;if(active>maxObserved)maxObserved=active;
+      await delay(40);
+      await upload({id:job.id,fingerprint:'fp',response:toolResult({state:'completed'})});
+      active--;
+      if(++doneCount===12)allDone();
+    }});
+  try{
+    await completed;
+    assert.equal(readyMessages.length,1);
+    assert.equal(readyMessages[0].maxInflight,16);
+    assert.equal(maxObserved,12);
+    assert.equal(uploads.length,12);
+  }finally{shutdown.abort();await agent;}
+});
+
 test('real SQLite Durable Object and outbound agent reconcile duplicates, reconnect, failed workers and restart', {timeout:120000}, async(t)=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'navish-channel-'));
   fs.mkdirSync(root+'/journal');
   const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));
   const port=listener.address().port;await new Promise(r=>listener.close(r));
-  const origin='http://127.0.0.1:'+port,serverToken=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex'),ownerPassword=crypto.randomBytes(32).toString('hex');
+  const origin='http://127.0.0.1:'+port,serverToken=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex');
   let worker,workerLog='',stopping=false,agent,calls=0,drop=false,phase='startup';const agentLog=[];
   const bounded=async(p,ms,label)=>{let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('TEST_TIMEOUT: '+label)),ms);})]);}finally{clearTimeout(timer);}};
   const request=(url,options={})=>fetch(url,{...options,signal:AbortSignal.any([t.signal,AbortSignal.timeout(35000)])});
   async function start(){
     worker=spawn(process.execPath,['node_modules/wrangler/bin/wrangler.js','dev','--local','--ip','127.0.0.1','--port',String(port),
       '--config','connector/channel/wrangler.jsonc','--persist-to',root+'/cloud','--var','SERVER_TOKEN:'+serverToken,'--var','AGENT_TOKEN:'+agentToken,
-      '--var','CONNECTOR_ORIGIN:'+origin,'--var','CONNECTOR_SECRET:'+serverToken,'--var','CONNECTOR_OWNER_PASSWORD_HASH:'+sha(ownerPassword)],
+      '--var','CONNECTOR_ORIGIN:'+origin,'--var','CONNECTOR_SECRET:'+serverToken],
       {env:{...process.env,WRANGLER_SEND_METRICS:'false',CLOUDFLARE_API_TOKEN:'',CLOUDFLARE_ACCOUNT_ID:''},stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});
     worker.stdout.on('data',b=>{workerLog+=b;});worker.stderr.on('data',b=>{workerLog+=b;});
     for(let i=0;i<100;i++){try{if((await fetch(origin+'/health',{signal:AbortSignal.any([t.signal,AbortSignal.timeout(1500)])})).ok)return;}catch{}if(worker.exitCode!==null)break;await delay(100);}
@@ -132,6 +221,7 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     try{await bounded(closed,5000,'owned Wrangler stop');}
     catch(e){if(owned.exitCode===null&&owned.signalCode===null)process.kill(-owned.pid,'SIGKILL');await bounded(closed,3000,'owned Wrangler kill');throw e;}
   }
+  const questions=[];let answer='allowed';
   const http=async(p,b)=>{
     const r=await request(origin+p,{method:'POST',headers:{authorization:'Bearer '+serverToken,'content-type':'application/json'},body:JSON.stringify(b)});
     assert.equal(r.status,200);return r.json();
@@ -152,7 +242,9 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     assert.equal(deniedInvoke.status,401);await deniedInvoke.text();
     const first=job('commander_write_file',{device:'local',callId:'channel-once',path:root+'/effect',content:'once\n',mode:'append'});
     assert.equal((await http('/invoke',first)).structuredContent.code,'MAC_AGENT_OFFLINE');
-    agent=runChannelAgent({origin:'https://channel.example',token:agentToken,WebSocketImpl:LocalSocket,stopped:()=>stopping,log:v=>agentLog.push(v),
+    // The tools come from the computer; the hosted side has never heard of the last one.
+    const live={version:'9.9.9',instructions:'Words from the installed version.',tools:[...catalog.tools,{name:'commander_brand_new',description:'New.',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true}}]};
+    agent=runChannelAgent({origin:'https://channel.example',token:agentToken,catalog:async()=>live,approve:async q=>{questions.push(q);await delay(200);return answer;},WebSocketImpl:LocalSocket,stopped:()=>stopping,log:v=>agentLog.push(v),
       executeJob:(j,upload)=>executeJournaledJob({job:j,stateDir:root+'/journal',call:(name,args)=>{calls++;return client.callTool({name,arguments:args});},
         upload:async r=>{if(drop){drop=false;sockets.at(-1).close();throw Error('TEST_LOST_UPLOAD');}return upload(r);}})});
     for(let i=0;i<100;i++){if((await http('/status',{})).online)break;await delay(50);}
@@ -160,23 +252,64 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     // Exercise the public OAuth and SDK endpoint, not just the internal queue.
     const deniedMcp=await request(origin+'/mcp',{method:'POST',headers:{connection:'close'}});
     assert.equal(deniedMcp.status,401);await deniedMcp.text();
+    async function connectPublic(callback){
+      const registrationResponse=await request(origin+'/oauth/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({redirect_uris:[callback]})});
+      const registrationBody=await registrationResponse.text();
+      assert.equal(registrationResponse.status,201,'OAuth registration: '+registrationBody);
+      const registration=JSON.parse(registrationBody);
+      const verifier=crypto.randomBytes(40).toString('base64url'),params={client_id:registration.client_id,redirect_uri:registration.redirect_uris[0],response_type:'code',resource:origin+'/mcp',scope:'commander',state:'fixture',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
+      const html=await (await request(origin+'/oauth/authorize?'+new URLSearchParams(params))).text(),context=html.match(/name="context" value="([^"]+)"/)[1];
+      let consent=await request(origin+'/oauth/authorize',{method:'POST',redirect:'manual',headers:{origin},body:new URLSearchParams({context})}),wait;
+      for(let i=0;i<40;i++){const text=await consent.text();wait=/url=([^"]+)"/.exec(text)?.[1]??wait;if(consent.status===303||!wait||/Not connected/.test(text)){if(consent.status!==303)return text;break;}await delay(100);consent=await request(origin+wait,{redirect:'manual'});}
+      assert.equal(consent.status,303);assert.match(questions.at(-1).client,/^(Claude|ChatGPT)$/);
+      const grant={grant_type:'authorization_code',client_id:registration.client_id,resource:origin+'/mcp',redirect_uri:params.redirect_uri,code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier};
+      const token=await (await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)})).json();
+      assert.ok(token.access_token);
+      const replay=await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)});
+      assert.equal(replay.status,400);await replay.text();
+      const client=new Client({name:'channel-public-test',version:'1'});
+      try{
+        await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token.access_token}}}));
+        return client;
+      }catch(error){await client.close();throw error;}
+    }
     phase='OAuth registration';
-    const registrationResponse=await request(origin+'/oauth/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect']})});
-    const registrationBody=await registrationResponse.text();
-    assert.equal(registrationResponse.status,201,'OAuth registration: '+registrationBody);
-    const registration=JSON.parse(registrationBody);
-    const verifier=crypto.randomBytes(40).toString('base64url'),params={client_id:registration.client_id,redirect_uri:registration.redirect_uris[0],response_type:'code',resource:origin+'/mcp',scope:'commander',state:'fixture',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
-    const html=await (await request(origin+'/oauth/authorize?'+new URLSearchParams(params))).text(),context=html.match(/name="context" value="([^"]+)"/)[1];
-    const consent=await request(origin+'/oauth/authorize',{method:'POST',redirect:'manual',headers:{origin},body:new URLSearchParams({context,password:ownerPassword})});assert.equal(consent.status,303);
-    const grant={grant_type:'authorization_code',client_id:registration.client_id,resource:origin+'/mcp',redirect_uri:params.redirect_uri,code:new URL(consent.headers.get('location')).searchParams.get('code'),code_verifier:verifier};
-    const token=await (await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)})).json();
-    assert.ok(token.access_token);assert.equal((await request(origin+'/oauth/token',{method:'POST',body:new URLSearchParams(grant)})).status,400);
-    const publicClient=new Client({name:'channel-public-test',version:'1'});
-    await publicClient.connect(new StreamableHTTPClientTransport(new URL(origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token.access_token}}}));
-    try{assert.equal((await publicClient.listTools()).tools.length,36);
+    const publicClient=await connectPublic('https://chatgpt.com/connector_platform_oauth_redirect');
+    let claudeClient;
+    try{
+      const names=(await publicClient.listTools()).tools.map(t=>t.name);assert.equal(names.length,36);assert.ok(names.includes('commander_brand_new'),'a new tool shows without publishing');
+      assert.match(publicClient.getInstructions(),/^Words from the installed version\..*commander_connector_receipt/);assert.equal(publicClient.getServerVersion().version,'9.9.9');
+      assert.equal((await (await request(origin+'/health')).json()).version,'9.9.9');assert.equal((await http('/catalog',{})).tools.length,35);
       const empty=await publicClient.callTool({name:'commander_connector_receipt',arguments:{callId:'not-dispatched'}});assert.equal(empty.structuredContent.state,'unknown');
-      const devices=await publicClient.callTool({name:'commander_devices',arguments:{}});assert.equal(devices.structuredContent.state,'completed');}
-    finally{await publicClient.close();}
+      const devices=await publicClient.callTool({name:'commander_devices',arguments:{}});assert.equal(devices.structuredContent.state,'completed');
+      phase='authorized edits from independent clients';
+      claudeClient=await connectPublic('https://claude.ai/api/mcp/auth_callback');
+      answer='denied';assert.match(await connectPublic('https://claude.ai/api/mcp/auth_callback'),/You did not allow it/);const before=questions.length;
+      answer='allowed';assert.match(await connectPublic('https://claude.ai/api/mcp/auth_callback'),/refused a short time ago/);assert.equal(questions.length,before,'after a no the computer is not asked again');
+      const call=(client,name,args)=>client.callTool({name:'commander_'+name,arguments:{device:'local',...args}});
+      const file=root+'/shared.txt',initial='status=draft\r\nkeep=unchanged\r\n';
+      const write=await call(publicClient,'write_file',{callId:'shared-create',path:file,content:initial});
+      assert.equal(write.isError,false);assert.equal(fs.readFileSync(file,'utf8'),initial);
+      fs.chmodSync(file,0o640);
+      const edit={callId:'shared-edit',file_path:file,old_string:'status=draft',new_string:'status=ready',expectedSha256:sha(initial)};
+      const firstEdit=await call(claudeClient,'edit_block',edit);
+      assert.equal(firstEdit.isError,false);
+      assert.deepEqual(await call(publicClient,'edit_block',edit),firstEdit);
+      const conflict=await call(publicClient,'edit_block',{...edit,new_string:'status=wrong'});
+      assert.equal(conflict.isError,true);assert.equal(conflict.structuredContent.code,'CALL_ID_CONFLICT');
+      const ready=initial.replace('status=draft','status=ready');
+      assert.equal(fs.readFileSync(file,'utf8'),ready);
+      const competing={...edit,old_string:'status=ready',expectedSha256:sha(ready)};
+      const outcomes=await Promise.all([
+        call(publicClient,'edit_block',{...competing,callId:'race-chatgpt',new_string:'status=chatgpt'}),
+        call(claudeClient,'edit_block',{...competing,callId:'race-claude',new_string:'status=claude'})
+      ]);
+      assert.equal(outcomes.filter(outcome=>!outcome.isError).length,1);
+      assert.match(outcomes.find(outcome=>outcome.isError).structuredContent.reason,/EDIT_SOURCE_CHANGED/);
+      const winner=outcomes[0].isError?'claude':'chatgpt';
+      assert.equal(fs.readFileSync(file,'utf8'),ready.replace('status=ready','status='+winner));
+      assert.equal(fs.statSync(file).mode&0o777,0o640);
+    }finally{await Promise.all([publicClient.close(),claudeClient?.close()]);}
     calls=0;
     phase='concurrent duplicates';
     const responses=await Promise.all(Array.from({length:8},()=>http('/invoke',first)));

@@ -11,7 +11,7 @@ import {createAuth,sha} from '../connector/auth.mjs';
 import {createHandler} from '../connector/handler.mjs';
 import {createQueue,toolResult,canonical} from '../connector/queue.mjs';
 import {createPoll} from '../connector/poll-handler.mjs';
-import {executeJournaledJob} from '../connector/journal.mjs';
+import {executeJournaledJob,compactJournal} from '../connector/journal.mjs';
 const catalog=JSON.parse(fs.readFileSync(new URL('../connector/catalog.json',import.meta.url)));
 class Store {
   data=new Map();
@@ -20,22 +20,58 @@ class Store {
   async delete(k){this.data.delete(k);}
   async list({prefix}){return {blobs:[...this.data.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key}))};}
 }
-function lab(){const store=new Store(),origin='https://commander.example',secret=crypto.randomBytes(32).toString('hex'),password=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex');return {store,origin,secret,password,ownerPasswordHash:sha(password),agentToken,catalog};}
-async function login(c){
-  const a=createAuth(c),client=a.register({redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect'],token_endpoint_auth_method:'none'});
+function lab(){const store=new Store(),origin='https://commander.example',secret=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex');return {store,origin,secret,agentToken,catalog};}
+async function login(c,callback='https://chatgpt.com/connector_platform_oauth_redirect',legacy=false){
+  const a=createAuth(c),client=a.register({redirect_uris:[callback],token_endpoint_auth_method:'none'});
   const verifier=crypto.randomBytes(40).toString('base64url');
   const params={client_id:client.client_id,redirect_uri:client.redirect_uris[0],response_type:'code',resource:c.origin+'/mcp',scope:'commander',state:'state',code_challenge_method:'S256',code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')};
-  const context=a.authorize(params),redirect=new URL(a.consent(context,c.password));
+  if(legacy){delete params.scope;delete params.resource;}
+  const context=a.authorize(params),redirect=new URL(a.consent(context));
   const exchange={grant_type:'authorization_code',resource:params.resource,client_id:client.client_id,redirect_uri:params.redirect_uri,code:redirect.searchParams.get('code'),code_verifier:verifier};
   const token=await a.token(exchange);return {a,params,context,exchange,token,redirect};
 }
+test('Claude, native loopback and owner-configured clients share the authenticated MCP catalog',async()=>{
+  const custom='https://agent.example/oauth/callback';
+  const c={...lab(),extraRedirects:JSON.stringify([custom])};
+  const handle=createHandler(c);
+  const redirects=['https://claude.ai/api/mcp/auth_callback','http://127.0.0.1:49321/callback','http://[::1]:49322/callback',custom];
+  for(const callback of redirects){
+    const {a,params,token,redirect}=await login(c,callback,true);
+    assert.equal(redirect.origin,new URL(callback).origin);
+    assert.equal(a.access('Bearer '+token.access_token).aud,c.origin+'/mcp');
+    const consent=await handle(new Request(c.origin+'/oauth/authorize?'+new URLSearchParams(params)));
+    assert.equal(consent.status,200);
+    assert.ok(consent.headers.get('content-security-policy').includes(`form-action 'self' ${redirect.origin};`));
+    const unauthorizedOrigin=await handle(new Request(c.origin+'/mcp',{method:'POST',
+      headers:{authorization:'Bearer '+token.access_token,origin:'https://other.example'},body:'{}'}));
+    assert.equal(unauthorizedOrigin.status,403);
+    const client=new Client({name:'independent-mcp-fixture',version:'1'});
+    try{
+      await client.connect(new StreamableHTTPClientTransport(new URL(c.origin+'/mcp'),{
+        requestInit:{headers:{authorization:'Bearer '+token.access_token,origin:redirect.origin}},
+        fetch:(url,init)=>handle(new Request(url,init))
+      }));
+      assert.equal((await client.listTools()).tools.length,35);
+    }finally{await client.close();}
+  }
+  const a=createAuth(c);
+  for(const callback of ['https://claude.ai/other','https://claude.ai.evil.example/api/mcp/auth_callback',
+    'http://127.1:49152/callback','http://127.0.0.1/callback','http://localhost:49152/callback?next=x',
+    'https://agent.example/oauth/other','https://chatgpt.com@elsewhere.example/connector_platform_oauth_redirect']){
+    assert.throws(()=>a.register({redirect_uris:[callback]}),/INVALID_REDIRECT_URI/);
+  }
+  const {params,token}=await login(c,redirects[0]);
+  assert.throws(()=>a.authorize({...params,redirect_uri:redirects[1]}),/INVALID_AUTHORIZATION_REQUEST/);
+  const refresh=await a.token({grant_type:'refresh_token',client_id:params.client_id,refresh_token:token.refresh_token});
+  assert.equal(a.access('Bearer '+refresh.access_token).aud,c.origin+'/mcp');
+});
 test('private connector OAuth binds owner, PKCE, redirect, resource and one-time code',async()=>{
   const c=lab(),r=await login(c);
   assert.equal(r.redirect.searchParams.get('iss'),c.origin);
   assert.equal(r.a.access('Bearer '+r.token.access_token).sub,'owner');
   assert.throws(()=>r.a.authorize({...r.params,code_challenge_method:'plain'}));
   assert.throws(()=>r.a.authorize({...r.params,resource:'https://other.example/mcp'}));
-  assert.throws(()=>r.a.consent(r.context,'incorrect'));
+  assert.throws(()=>r.a.consent(r.context+'x'));assert.throws(()=>r.a.consent(r.exchange.code));assert.throws(()=>r.a.ticketed(r.context));
   assert.throws(()=>r.a.register({redirect_uris:['https://other.example/callback']}));
   await assert.rejects(r.a.token({...r.exchange,code_verifier:'x'.repeat(60)}));
   await assert.rejects(r.a.token(r.exchange),/CODE_ALREADY_USED/);
@@ -58,7 +94,7 @@ test('HTTP MCP enforces auth while supporting actual SDK initialization and cata
   });
   try{
     await client.connect(transport);
-    const list=await client.listTools();assert.equal(list.tools.length,36);
+    const list=await client.listTools();assert.equal(list.tools.length,35);
     assert.equal(list.tools.find(t=>t.name==='commander_write_file').annotations.readOnlyHint,false);
     const offline=await client.callTool({name:'commander_devices',arguments:{}});
     assert.equal(offline.structuredContent.code,'MAC_AGENT_OFFLINE');assert.equal(offline.structuredContent.dispatched,false);
@@ -73,19 +109,29 @@ test('HTTP MCP enforces auth while supporting actual SDK initialization and cata
     assert.equal(reconciled.structuredContent.operationId,lost.structuredContent.operationId);
   }finally{await client.close();}
 });
-test('browser consent preserves same-origin form POSTs and rejects absent or foreign origins',async()=>{
-  const c=lab(),r=await login(c),handle=createHandler(c);
+test('a connection needs a yes on the computer of the owner, once, and no password',async()=>{
+  let answer='waiting',asked=[];const approvals={ask:async q=>{asked.push(q);return {state:'waiting',id:'q'+asked.length};},state:async()=>({state:answer})};
+  const c={...lab(),approvals},r=await login(c),handle=createHandler(c);
   const page=await handle(new Request(c.origin+'/oauth/authorize?'+new URLSearchParams(r.params)));
   assert.equal(page.status,200);
   assert.equal(page.headers.get('referrer-policy'),'same-origin');
   assert.match(page.headers.get('content-security-policy'),/form-action 'self' https:\/\/chatgpt.com;/);
   const request=origin=>new Request(c.origin+'/oauth/authorize',{method:'POST',
     headers:origin?{origin,'content-type':'application/x-www-form-urlencoded'}:{},
-    body:new URLSearchParams({context:r.context,password:c.password})});
+    body:new URLSearchParams({context:r.context})});
   for(const origin of [undefined,'null','https://other.example'])
     assert.equal((await handle(request(origin))).status,403);
-  const accepted=await handle(request(c.origin));
+  assert.equal(asked.length,0,'a foreign page cannot even make the computer ask');assert.doesNotMatch(await page.text(),/type="password"/);
+  const ask=async()=>{const w=await handle(request(c.origin)),t=await w.text();assert.equal(w.status,200);assert.ok(t.includes(`<b>${asked.at(-1).code}</b>`),'the page shows the code of the window');return c.origin+/url=([^"]+)"/.exec(t)[1];};
+  const see=async u=>handle(new Request(u));let wait=await ask();assert.equal(asked[0].client,'ChatGPT');assert.match(asked[0].code,/^[A-Z0-9]{4}$/);
+  assert.equal((await see(wait)).status,200,'nothing happens before the answer');
+  for(const no of ['denied','unanswered','unknown']){answer=no;const n=await see(wait);assert.equal(n.status,200);assert.equal(n.headers.get('location'),null);assert.match(await n.text(),/Not connected/);}
+  answer='allowed';assert.equal((await see(wait.replace(/.{3}$/,'AAA'))).status,400,'a ticket cannot be made up');
+  const accepted=await see(wait);
   assert.equal(accepted.status,303);
+  assert.equal((await see(wait)).headers.get('location'),null,'one yes connects once');
+  for(const state of ['offline','busy','paused','old']){const h=createHandler({...c,approvals:{...approvals,ask:async()=>({state})}});assert.match(await (await h(request(c.origin))).text(),/Not connected/);}
+  assert.match(await (await createHandler(lab())(new Request(c.origin+'/oauth/authorize',{method:'GET'}))).text(),/invalid_request/);
   assert.equal(new URL(accepted.headers.get('location')).origin,'https://chatgpt.com');
 });
 test('concurrent duplicate publication shares one durable request and rejects changed intent',async()=>{
@@ -207,12 +253,12 @@ test('private setup never prints credentials and refuses an existing installatio
   try{
     const run=()=>spawnSync(process.execPath,['connector/setup.mjs','https://commander.example',dir],{encoding:'utf8'});
     const first=run();assert.equal(first.status,0);
-    const owner=JSON.parse(fs.readFileSync(dir+'/owner.json'));
-    assert.equal((fs.statSync(dir+'/owner.json').mode&0o777),0o600);
+    const own=JSON.parse(fs.readFileSync(dir+'/agent.json'));
+    assert.equal((fs.statSync(dir+'/agent.json').mode&0o777),0o600);assert.ok(!fs.existsSync(dir+'/owner.json'),'there is no password');
     assert.equal((fs.statSync(dir).mode&0o777),0o700);
-    assert.equal(first.stdout.includes(owner.password),false);
+    assert.equal(first.stdout.includes(own.agentToken),false);
     assert.notEqual(run().status,0);
-    assert.equal(JSON.parse(fs.readFileSync(dir+'/owner.json')).password,owner.password);
+    assert.equal(JSON.parse(fs.readFileSync(dir+'/agent.json')).agentToken,own.agentToken);
     const channelDir=root+'/channel',channel=spawnSync(process.execPath,['connector/setup.mjs','https://channel.example',channelDir,'--channel'],{encoding:'utf8'});
     assert.equal(channel.status,0);
     const secret=JSON.parse(fs.readFileSync(channelDir+'/channel-secrets.json')),agent=JSON.parse(fs.readFileSync(channelDir+'/agent.json'));
@@ -220,4 +266,72 @@ test('private setup never prints credentials and refuses an existing installatio
     assert.equal((fs.statSync(channelDir+'/channel-secrets.json').mode&0o777),0o600);
     assert.equal(channel.stdout.includes(secret.SERVER_TOKEN),false);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('journal compresses large completed reads while preserving mutating, active, uncertain, and non-journal records on compaction',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'navish-journal-compact-'));
+  const t0=1_700_000_000_000;
+  try{
+    const makeRead=(tag,text)=>({
+      id:sha('read-'+tag),name:'commander_read_file',args:{device:'local',path:'/tmp/'+tag},mutating:false,
+      fingerprint:sha(canonical({name:'commander_read_file',args:{device:'local',path:'/tmp/'+tag}})),expiresAt:t0+600000,text
+    });
+    const largeRead=makeRead('large','diagnostic line\n'.repeat(1000));
+    let calls=0;
+    const first=await executeJournaledJob({job:largeRead,stateDir:dir,now:()=>t0,
+      call:async()=>{calls++;return toolResult({state:'completed',result:{content:largeRead.text}});},upload:async()=>{}});
+    assert.equal(calls,1);
+    assert.equal(fs.existsSync(path.join(dir,largeRead.id+'.json.gz')),true);
+    assert.equal(fs.existsSync(path.join(dir,largeRead.id+'.json')),false);
+    // Replay reads transparently from .json.gz without re-executing call().
+    const replayed=await executeJournaledJob({job:largeRead,stateDir:dir,now:()=>t0+1000,
+      call:async()=>{calls++;throw Error('should not re-execute');},upload:async()=>{}});
+    assert.equal(calls,1);
+    assert.deepEqual(replayed,first);
+
+    // Old completed read-only record (expired) + legacy uncompressed large read-only record.
+    const oldRead=makeRead('old','small');
+    await executeJournaledJob({job:oldRead,stateDir:dir,now:()=>t0-10*86400*1000,
+      call:async()=>toolResult({state:'completed',result:{content:'small'}}),upload:async()=>{}});
+    const legacyLargeId=sha('legacy-large-read');
+    fs.writeFileSync(path.join(dir,legacyLargeId+'.json'),JSON.stringify({
+      id:legacyLargeId,fingerprint:sha('legacy'),state:'finished',finishedAt:t0,
+      response:toolResult({state:'completed',result:{content:'z'.repeat(20000)},
+        connectorOperation:{operationId:legacyLargeId,toolName:'commander_read_file',requestSha256:sha('legacy')}})
+    }));
+
+    // Records that MUST NEVER be deleted or compressed by compaction:
+    // 1. Mutating completed record
+    const mutArgs={device:'local',callId:'keep-mut',path:'/tmp/x',content:'ok'};
+    const mutJob={id:sha('mutation:keep-mut'),name:'commander_write_file',args:mutArgs,mutating:true,
+      fingerprint:sha(canonical({name:'commander_write_file',args:mutArgs})),expiresAt:t0+600000};
+    await executeJournaledJob({job:mutJob,stateDir:dir,now:()=>t0-30*86400*1000,
+      call:async()=>toolResult({state:'completed'}),upload:async()=>{}});
+    // 2. Active running record
+    const runningId=sha('running-op');
+    fs.writeFileSync(path.join(dir,runningId+'.json'),JSON.stringify({id:runningId,fingerprint:sha('r'),state:'running',startedAt:t0-30*86400*1000}));
+    // 3. Uncertain read-only record
+    const uncertainId=sha('uncertain-op');
+    fs.writeFileSync(path.join(dir,uncertainId+'.json'),JSON.stringify({
+      id:uncertainId,fingerprint:sha('u'),mutating:false,state:'finished',finishedAt:t0-30*86400*1000,
+      response:toolResult({state:'uncertain',operationId:uncertainId,retrySafe:false},true)
+    }));
+    // 4. Corrupted JSON journal file + non-journal lock file
+    const corruptId=sha('corrupt-op');
+    fs.writeFileSync(path.join(dir,corruptId+'.json'),'{not-valid-json');
+    fs.writeFileSync(path.join(dir,'bridge.lock'),'12345');
+
+    const summary=await compactJournal({stateDir:dir,maxAgeMs:7*86400*1000,now:()=>t0});
+    assert.equal(summary.removed,1); // only oldRead removed
+    assert.equal(summary.compressed,1); // legacyLargeId compressed to .json.gz
+    assert.equal(summary.preserved,4); // mutJob, runningId, uncertainId, corruptId
+    assert.equal(fs.existsSync(path.join(dir,oldRead.id+'.json')),false);
+    assert.equal(fs.existsSync(path.join(dir,legacyLargeId+'.json.gz')),true);
+    assert.equal(fs.existsSync(path.join(dir,legacyLargeId+'.json')),false);
+    assert.equal(fs.existsSync(path.join(dir,mutJob.id+'.json')),true);
+    assert.equal(fs.existsSync(path.join(dir,runningId+'.json')),true);
+    assert.equal(fs.existsSync(path.join(dir,uncertainId+'.json')),true);
+    assert.equal(fs.existsSync(path.join(dir,corruptId+'.json')),true);
+    assert.equal(fs.existsSync(path.join(dir,'bridge.lock')),true);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

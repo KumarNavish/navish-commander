@@ -9,6 +9,19 @@ const agent=path.resolve(process.env.NAVISH_AGENT||'connector/agent.mjs');
 const realServer=path.resolve('src/server.mjs');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const events=text=>text.split('\n').filter(Boolean).flatMap(l=>{try{return [JSON.parse(l)]}catch{return []}});
+async function stopAgent(child,exited){
+  if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
+  let timer;
+  try{
+    return await Promise.race([exited,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error('agent did not shut down')),5500);
+    })]);
+  }catch(error){
+    if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
+    await exited;
+    throw error;
+  }finally{clearTimeout(timer);}
+}
 
 // The local server is started as a stdio child. A start that is slow, or fails
 // the first few times, used to reject at module scope and kill the agent: the
@@ -32,6 +45,7 @@ await import(${JSON.stringify(realServer)});
     env:{...process.env,NAVISH_CONFIG_DIR:root+'/config',NAVISH_STATE_DIR:root+'/nstate',NAVISH_DATA_DIR:root+'/data'}});
   let err='';child.stderr.on('data',d=>{err+=d});
   let exited=null;child.on('exit',code=>{exited=code});
+  const closed=new Promise(resolve=>child.once('close',resolve));
 
   try{
     const attempts=()=>{try{return Number(fs.readFileSync(counter,'utf8').trim())||0}catch{return 0}};
@@ -46,8 +60,34 @@ await import(${JSON.stringify(realServer)});
     // local server is up.
     assert.ok(events(err).some(e=>e.event==='relay-unavailable'),`agent never reached the relay loop:\n${err}`);
   }finally{
-    child.kill('SIGKILL');
-    await new Promise(r=>child.on('exit',r)).catch(()=>{});
+    await stopAgent(child,closed);
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+});
+
+test('shutdown during MCP initialization reaps the server before releasing the agent',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'navish-agent-stop-'));
+  const fake=path.join(root,'server.mjs'),pidFile=path.join(root,'server-pid');
+  fs.writeFileSync(fake,`
+import fs from 'node:fs';
+fs.writeFileSync(${JSON.stringify(pidFile)},String(process.pid));
+process.stdin.resume();
+setInterval(()=>{},1000);
+`);
+  const stateDir=path.join(root,'state'),configPath=path.join(root,'agent.json');
+  fs.writeFileSync(configPath,JSON.stringify({origin:'https://relay.invalid',agentToken:'t'.repeat(64),stateDir,server:fake}));
+  const child=spawn(process.execPath,[agent,configPath],{stdio:'ignore'});
+  const closed=new Promise(resolve=>child.once('close',(code,signal)=>resolve({code,signal})));
+  let serverPid;
+  try{
+    for(let i=0;i<100&&!fs.existsSync(pidFile);i++)await delay(25);
+    serverPid=Number(fs.readFileSync(pidFile,'utf8'));
+    assert.deepEqual(await stopAgent(child,closed),{code:0,signal:null});
+    assert.throws(()=>process.kill(serverPid,0),{code:'ESRCH'});
+    assert.equal(fs.existsSync(path.join(stateDir,'bridge.lock')),false);
+  }finally{
+    if(child.exitCode===null&&child.signalCode===null)await stopAgent(child,closed);
+    if(serverPid){try{process.kill(serverPid,'SIGTERM');}catch(error){if(error.code!=='ESRCH')throw error;}}
     fs.rmSync(root,{recursive:true,force:true});
   }
 });

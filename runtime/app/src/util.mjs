@@ -14,17 +14,28 @@ export function syncDirectory(directory){
   try{fs.fsyncSync(fd);}catch(e){if(!['EINVAL','ENOTSUP','EBADF'].includes(e.code))throw e;}
   finally{fs.closeSync(fd);}
 }
-export function atomicWrite(file, data, mode=0o600){
+/**
+ * Force files, and the names of files in folders, onto the disk without stopping other work. On a Mac one forced write takes about 10 ms;
+ * several at once take hardly longer than one.
+ */
+export async function flushToDisk(...files){
+  await Promise.all([...new Set(files)].map(async file=>{
+    const h=await fs.promises.open(file,'r');
+    try{await h.sync();}catch(e){if(!['EINVAL','ENOTSUP','EBADF'].includes(e.code))throw e;}finally{await h.close();}
+  }));
+}
+/** The file changes as a whole or not at all. flush:false is for what may be lost in a power failure, never for the claim before an action. */
+export function atomicWrite(file, data, mode=0o600, {flush=true}={}){
   ensureDir(path.dirname(file));
   const tmp=`${file}.tmp-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
-  let fd;
+  let fd,placed=false;
   try {
-    fd=fs.openSync(tmp,'wx',mode); fs.writeFileSync(fd,data); fs.fsyncSync(fd); fs.closeSync(fd); fd=undefined;
-    fs.renameSync(tmp,file); fs.chmodSync(file,mode);
-    syncDirectory(path.dirname(file));
-  } finally { if(fd!==undefined)fs.closeSync(fd); try{fs.unlinkSync(tmp)}catch(e){if(e.code!=='ENOENT')throw e} }
+    fd=fs.openSync(tmp,'wx',mode); fs.writeFileSync(fd,data); if(flush)fs.fsyncSync(fd); fs.closeSync(fd); fd=undefined;
+    fs.renameSync(tmp,file); placed=true; fs.chmodSync(file,mode);
+    if(flush)syncDirectory(path.dirname(file));
+  } finally { if(fd!==undefined)fs.closeSync(fd); if(!placed)try{fs.unlinkSync(tmp)}catch(e){if(e.code!=='ENOENT')throw e} }
 }
-export function writeJson(file,obj,mode=0o600){ atomicWrite(file,`${JSON.stringify(obj,null,2)}\n`,mode); }
+export function writeJson(file,obj,mode=0o600,options){ atomicWrite(file,`${JSON.stringify(obj,null,2)}\n`,mode,options); }
 export function readJson(file){ return JSON.parse(fs.readFileSync(file,'utf8')); }
 export function run(cmd,args=[],opts={}){
   const r=spawnSync(cmd,args,{encoding:'utf8',maxBuffer:opts.maxBuffer||16*1024*1024,timeout:opts.timeoutMs||0,cwd:opts.cwd,env:opts.env||process.env,input:opts.input});

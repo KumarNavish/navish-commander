@@ -4,8 +4,10 @@ import {toolResult} from './queue.mjs';
 // The full response is already durable in the local journal. A delivery limit
 // must not turn a completed operation into a permanently pending queue entry.
 // Project only the uploaded copy; never rewrite the original receipt or result.
-export function boundResultEnvelope(message,limit){
-  if(Buffer.byteLength(JSON.stringify(message))<=limit)return message;
+// present chooses what the client reads; the journal keeps the full result.
+export function boundResultEnvelopeWithJson(message,limit,present=response=>response){
+  const response0=present(message.response),shown=response0===message.response?message:{...message,response:response0},serialized=JSON.stringify(shown);
+  if(Buffer.byteLength(serialized)<=limit)return {message:shown,serialized};
   const response=message.response,value=response?.structuredContent??{};
   const raw=JSON.stringify(response),identity={};
   for(const key of ['operationId','toolName','requestSha256','device','path','callId','sessionId','batchId','jobId','repository']){
@@ -24,6 +26,10 @@ export function boundResultEnvelope(message,limit){
   }
   if(Number.isInteger(value.result?.exitCode))projected.exitCode=value.result.exitCode;
   const bounded={...message,response:toolResult(projected,true)};
-  if(Buffer.byteLength(JSON.stringify(bounded))>limit)throw Error('RESULT_NOTICE_TOO_LARGE');
-  return bounded;
+  const boundedSerialized=JSON.stringify(bounded);
+  if(Buffer.byteLength(boundedSerialized)>limit)throw Error('RESULT_NOTICE_TOO_LARGE');
+  return {message:bounded,serialized:boundedSerialized};
+}
+export function boundResultEnvelope(message,limit,present){
+  return boundResultEnvelopeWithJson(message,limit,present).message;
 }

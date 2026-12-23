@@ -1,3 +1,91 @@
+# Runtime 1.10.0-rc.2 / personal connector 0.8.1 candidate
+
+- **The relay stopped for all hosted clients on 23 December, a fault of 1.7.0.** Its clean-up of old replies looked at the whole table after every quiet moment of ten seconds. With 20,000 records that is 20,000 rows for one call, and Cloudflare's free plan allows 5 million a day. The clean-up now runs once a day, and reads are no longer written to the database at all.
+- When the database of the relay refuses, for a daily limit or because it is full, the relay goes on from memory. The journal on the computer keeps every action from running twice, as before. `/health` shows `storage`.
+- A call ID that is used again for something else, or a tool that the computer does not have, is now refused by the computer with an answer. Before, it cut the connection, and the relay sent the same call again.
+- Only one agent can take up a run that was interrupted. `lookOnly` pages are judged again before each action, also when a click has led to another page.
+- A picture of a hidden page could take 15 seconds or fail: the browser often does not answer the first request after a change. A request without an answer is given up after 0.7 seconds, and the next one is answered at once.
+- ego lite allows eight pages in one space, and many records at once ran into that. Pages of a finished run now close, new ones open one after another, and if there are many, the one unused for longest gives way.
+- Measured on a website: a booking with seven actions took 21.4 s with pictures and 3.8 s with one look and one call; the same booking for 60 records took 19.9 s in six pages, all right.
+- A search pattern from an agent runs apart and for one second at most. Before, a pattern such as `(a+)+$` could stop Commander for everybody.
+- Without ripgrep, a search with a folder pattern such as `src/**/*.mjs` found nothing. Both scanners now read patterns in the same way.
+- After a publishing, a quiet connection to the relay starts again by itself, so that both sides know what is new.
+- Libraries with known vulnerabilities are updated, among them zod 4; `npm audit` reports none for the runtime.
+
+# Runtime 1.10.0-rc.1 / personal connector 0.8.0 candidate: websites from the inside, updates by themselves, no password
+
+- **Websites.** `app` can be an address. The steps run inside the page, in ego lite, the default browser for agents: some milliseconds per step instead of some hundred, in the background, with the sign-ins of the owner. Before, a website had to go through a visible Chrome window and macOS. See [computer use](COMPUTER_USE.md).
+- **Steps as plain lines** (`Name = Zoë`, `click Save`), and replies that say only what the agent does not know yet.
+- `parallel` works on several records at once, each in a page of its own. `hover` is a new step.
+- **Every client follows by itself.** The computer checks the main branch on GitHub every five minutes and installs a new version at a moment when no call is running. Local clients go through `src/live.mjs`, which changes over between two calls in the middle of a session. Hosted clients get tools and instructions from the installed version, so a new tool needs no publishing.
+- **No installation password.** When a program wants to connect, a window on the owner's computer asks, with the same code as in the browser. After a no nobody can ask for ten minutes. Existing connections stay.
+- Corrected: the documentation said that pages in Chrome windows always work in the background. A window that was never visible gives no page content.
+
+# Runtime 1.9.0-rc.2 / personal connector 0.7.1 candidate: typing goes into the right window
+
+- Some programs, such as Terminal, take text only from the real keyboard. With several windows open, it went to whichever was active. Now Commander raises the window of the target and gives it the keyboard; if another window or field has it at the moment of typing, nothing is typed.
+
+# Runtime 1.9.0-rc.1 / personal connector 0.7.0 candidate: stress tested, faster, full access
+
+What the stress test found in 1.8.0-rc.1, and what changed:
+
+- **Wrong clicks.** Lists use their rows again for other content. If a table sorted itself in the milliseconds between looking and clicking, the click hit another row: 55 wrong and 4 double actions in 6,990 steps of a very restless simulated app. Now the helper reads the element and its row once more right before it acts. The same steps: 0 wrong, 0 double.
+- **Everything waited for the disk.** Each command forced files onto the disk five times, about 45 ms on a Mac, mostly under the lock that all agents share. One of these writes protects against running a call twice; it now happens outside the lock and in parallel. The others are no longer forced. After a power failure a call whose ending was lost is reported as uncertain and does not run again.
+- **A new process for every command.** The supervisor of a command that has ended now takes the next command.
+- On the Mac of the owner (M1, 16 GB, busy), old and new in turn: one small command 221 to 246 ms before, 111 ms now. With 12 calls at once: 16 calls per second before, 42 now; reading a file meanwhile 1,309 ms before, 136 ms now.
+
+New in computer use, see [computer use](COMPUTER_USE.md):
+
+- `each` runs the steps for every record of a list or a CSV, TSV or JSON file in one call. The work goes on without the agent, survives a crash, and does no record twice.
+- `read` with `table` gives a whole table. `dialogs` answers dialogs that may appear at any time.
+- Agents in different apps work at the same time: 5 agents, 45 steps, 2.8 s together and 17.2 s one after the other.
+- **Agents have full access.** No app is read only, password fields can be filled, and nothing asks for approval unless the owner sets `ask` in `computer.json`. Closed are only Citrix, which shows the data of Die Mobiliar, and the buttons that answer an AI agent's own permission question.
+- A number from a look is now written `#12`. A plain `7` is the button named 7.
+- *Stop* in the menu bar holds for two minutes. Before, the next call simply went on.
+
+What did not work: reading tables with several requests at once (an app answers one at a time), setting drop-down lists without opening them (native lists refuse, Chrome accepts the value and ignores it), and sending keys to a background window.
+
+# Runtime 1.8.0-rc.1 / personal connector 0.6.0 candidate: computer use for every agent
+
+- `commander_computer_look` reads an app as text. `commander_computer_act` runs many steps in one call, waits by itself and returns what changed. Both work with any connected agent, mostly in the background and also for windows in other spaces. See [computer use](COMPUTER_USE.md) for the rules, the measurements and the limits.
+- One small task, one run each, same agent: 39.1 s with picture-and-click rounds, 8.2 s with one look and one call, 4.2 s as a saved flow.
+- A native helper is compiled on the Mac at installation and starts on demand. It has a menu bar sign with a Stop button.
+- During development, opening a drop-down list in a background app took the keyboard for half a second and caught three letters that the owner typed. Such steps now wait for a pause of the owner, and every opened list is closed after three seconds at the latest.
+
+# Runtime 1.7.0-rc.2 / personal connector 0.5.1 candidate: library updates from main
+
+- Merges `main` (21 October 2026): MCP SDK 1.30.0 to 1.32.1 and `markdown-it` 14.3.2 to 14.3.3, and the CI cache settings. The branch had started before these updates.
+- Contains the search fix for folders below a hidden folder, which was installed under the number 1.7.0-rc.1 on 22 December 2026.
+- `npm audit --omit=dev` on 23 December 2026 still lists 15 affected packages. The one critical entry, `cross-spawn`, concerns Windows. These are open.
+
+# Runtime 1.7.0-rc.1 / personal connector 0.5.0 candidate: fewer calls, shorter replies, no queue
+
+Measured on the owner's Mac before this change (last 4,000 calls in two days): 871 of 1,630 output reads and 495 of 1,163 launches came back with "still running", so the client had to ask again. Each reply was sent twice (text and structured content). Four slow calls blocked every other chat.
+
+- One call for one command. `commander_start_process` needs only `callId` and `command`, waits 15 s by default (20 s at most) and returns the exit code and output. `commander_process_output` waits for the exit by default, or for a line that matches `pattern`; `filter` returns only matching lines.
+- Text results: one short JSON header line, then the raw output, once. Colour codes and progress-bar redraws are removed. `NAVISH_RESULT_FORMAT=structured` gives the previous data form.
+- A non-zero exit code is a completed call with that exit code, no longer a tool error.
+- `device` defaults to `local`; `~` paths work; several edits of one file go in one call; parts of several files go in one call; search and batches return their results in the same call; a wrong path is answered with the closest existing name.
+- The relay sends up to 24 calls at the same time (4 before), reads first. Stored replies of finished reads are deleted after one day. Records of mutations are kept.
+- The faster search from the December work found nothing below a hidden folder such as `~/.local` or `~/.gemini`, and still reported `completed`. The first installation on the owner's Mac showed it. rg now starts inside the search folder, and a test compares it with the JavaScript scanner on 24 cases.
+- After a new Worker is published, the Mac connector keeps the old limit of four until it connects again. Run `node connector/update-agent.mjs` after the first publication of 0.5.0.
+- The LaunchAgent runs as `Interactive`. A background LaunchAgent puts every command it starts on the efficiency cores: the same loop took 1.96 s against 0.46 s in the normal class. Workers run at nice 5. An owner's own load guard keeps its effect, because it acts on the shells and processes themselves.
+- Historical rc.1 job tools are hidden unless `NAVISH_HISTORICAL_JOBS=1`. The local catalog has 32 tools and 26,000 characters (35 and 39,800 before).
+- `connector/update-agent.mjs` replaces a running connector and goes back by itself if the new one does not connect.
+
+`node scripts/compare-release.mjs <checkout>` runs one fixed workload through the real local Worker, agent and server of a checkout. Previous version against this one, one Linux host, 3 s assumed for the client's thinking time per call:
+
+| Work | Calls | Characters the client reads |
+|---|---|---|
+| Ten short commands | 10 to 10 | 8,637 to 2,195 |
+| 16 s test run | 5 to 2 | 3,967 to 1,340 |
+| Command with a progress bar | 1 to 1 | 7,902 to 81 |
+| Read a file in parts | 3 to 2 | 17,135 to 14,063 |
+| Find something in the code | 8 to 3 | 57,419 to 18,427 |
+| Folder list | 1 to 1 | 6,150 to 956 |
+
+With eight clients at once, small reads fell from 6,108 ms to 115 ms. These are measurements of one workload on one host. They are not a claim about model quality and not a new comparison with hosted RDC. Versions can be mixed during an update: an old Worker with a new agent and a new Worker with an old agent both pass the workload.
+
 # Personal connector 0.4.5 / unchanged runtime 1.6.0-rc.5
 
 The Mac agent opened its local Commander server once, at module scope, with no retry and the MCP SDK's default 60-second request timeout. A slow or failed start rejected outside every handler and ended the process; three such exits are recorded in the agent log, each one dropping the channel connection and whatever request was in flight. A stdio child that died later was worse: the agent stayed up and every subsequent job failed against a server it could no longer reach, with no crash to trigger a restart.

@@ -71,15 +71,25 @@ function metadataError(cause, phase, acquired) {
   return error;
 }
 
-function execMetadata(db, sql, deadline, phase, acquired = false) {
+function execMetadata(entry, sql, deadline, phase, acquired = false) {
+  const db = entry.db;
+  let attempt = 0;
   for (;;) {
     const remaining = Math.max(0, deadline - performance.now());
-    db.exec(`PRAGMA busy_timeout=${Math.min(100, Math.floor(remaining))}`);
+    const targetBusy = Math.min(100, Math.floor(remaining));
+    if (entry.busyTimeout !== targetBusy) {
+      db.exec(`PRAGMA busy_timeout=${targetBusy}`);
+      entry.busyTimeout = targetBusy;
+    }
     try { db.exec(sql); return; }
     catch (cause) {
       if (!isSqliteBusy(cause) || performance.now() >= deadline) throw metadataError(cause, phase, acquired);
       // SQLITE_LOCKED may return immediately without invoking the busy handler.
-      Atomics.wait(waitCell, 0, 0, Math.min(10, Math.max(0, deadline - performance.now())));
+      // Jittered backoff prevents thundering-herd retries under 16-64 concurrent agents.
+      attempt++;
+      const cap = Math.min(12, 2 + attempt * 2);
+      const waitMs = Math.min(1 + Math.floor(Math.random() * cap), Math.max(0, deadline - performance.now()));
+      if (waitMs > 0) Atomics.wait(waitCell, 0, 0, waitMs);
     }
   }
 }
@@ -94,13 +104,14 @@ function connection(P, deadline) {
   try {
     db = new DatabaseSync(file, { timeout: 0, allowExtension: false });
     fs.chmodSync(file, 0o600);
-    execMetadata(db, 'PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS mutex (id INTEGER PRIMARY KEY CHECK(id=1));', deadline, 'initialize');
+    entry = { db, depth: 0, busyTimeout: -1 };
+    execMetadata(entry, 'PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS mutex (id INTEGER PRIMARY KEY CHECK(id=1));', deadline, 'initialize');
   } catch (cause) {
     try { db?.close(); } catch { /* Do not cache a partially initialized connection. */ }
     if (cause.metadataAcquired !== undefined) throw cause;
     throw metadataError(cause, 'initialize', false);
   }
-  entry = { db, depth: 0 }; connections.set(root, entry); return entry;
+  connections.set(root, entry); return entry;
 }
 
 function invokeSynchronous(operation) {
@@ -117,11 +128,11 @@ export function withStateTransaction(P, operation, options = {}) {
   const deadline = performance.now() + timeoutBudget(options);
   const entry = connection(P, deadline);
   if (entry.depth) return invokeSynchronous(operation);
-  execMetadata(entry.db, 'BEGIN IMMEDIATE', deadline, 'acquire');
+  execMetadata(entry, 'BEGIN IMMEDIATE', deadline, 'acquire');
   entry.depth++;
   try {
     const result = invokeSynchronous(operation);
-    execMetadata(entry.db, 'COMMIT', deadline, 'commit', true);
+    execMetadata(entry, 'COMMIT', deadline, 'commit', true);
     return result;
   } catch (error) {
     try { entry.db.exec('ROLLBACK'); } catch { /* It may already have rolled back. */ }

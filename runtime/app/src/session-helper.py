@@ -64,6 +64,9 @@ def main():
     env.setdefault('PYTHON_COLORS','0')
     env.setdefault('NO_COLOR','1')
     env.setdefault('TERM','xterm-256color')
+    try:
+        if os.getpriority(os.PRIO_PROCESS,0)<5: os.setpriority(os.PRIO_PROCESS,0,5)
+    except OSError: pass
     child_pid,master=pty.fork()
     if child_pid==0:
         try:
@@ -138,11 +141,26 @@ def main():
             meta['inputReadyAt']=iso()
             atomic_json(meta_path,meta)
 
-    def controls():
-        for req_path in sorted(control.glob('*.json')):
-            claim=processing/req_path.name
+    last_control_mtime_ns=None
+    last_control_mono=started_mono
+    def controls(force=False):
+        nonlocal last_control_mtime_ns, last_control_mono
+        try:
+            mtime_ns=os.stat(control).st_mtime_ns
+        except OSError:
+            return False
+        if not force and mtime_ns==last_control_mtime_ns:
+            return False
+        last_control_mtime_ns=mtime_ns
+        names=sorted(e.name for e in os.scandir(control) if e.name.endswith('.json'))
+        handled=False
+        for name in names:
+            req_path=control/name
+            claim=processing/name
             try: os.replace(req_path,claim)
             except FileNotFoundError: continue
+            handled=True
+            last_control_mono=time.monotonic()
             req_id=claim.stem
             try:
                 req=json.loads(claim.read_text())
@@ -176,10 +194,13 @@ def main():
             atomic_json(acks/f'{req_id}.json',resp)
             try: claim.unlink()
             except FileNotFoundError: pass
+        return handled
 
     try:
         while True:
-            events=sel.select(timeout=0.03)
+            now=time.monotonic()
+            active=(not input_ready) or (now-last_output_mono<2.0) or (now-last_control_mono<2.0)
+            events=sel.select(timeout=0.05 if active else 0.25)
             if events: drain()
             maybe_input_ready()
             controls()
@@ -191,7 +212,7 @@ def main():
                         quiet+=1
                         if quiet>=5: break
                         time.sleep(0.01)
-                controls()
+                controls(force=True)
                 break
         code=poll_child()
         meta.update({'state':'completed' if code==0 else 'failed','exitCode':code,'finishedAt':iso()})

@@ -3,7 +3,7 @@ import {sha} from './auth.mjs';
 export const canonical=x=>Array.isArray(x)?'['+x.map(canonical).join(',')+']':x&&typeof x==='object'?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x);
 export const toolResult=(value,isError=false)=>({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value,isError});
 export function createQueue({store,catalog,now=()=>Date.now(),waitMs=40000,delay=ms=>new Promise(r=>setTimeout(r,ms))}) {
-  const names=new Map(catalog.tools.map(t=>[t.name,t]));
+  const find=async name=>(typeof catalog==='function'?await catalog():catalog).tools.find(t=>t.name===name);
   async function receipt(id) {
     if(!/^[a-f0-9]{64}$/.test(id))throw Error('INVALID_OPERATION_ID');
     const result=await store.get('results/'+id,{type:'json',consistency:'strong'});
@@ -13,7 +13,7 @@ export function createQueue({store,catalog,now=()=>Date.now(),waitMs=40000,delay
       message:request?'Receipt not observed. Inspect this same operation ID; never submit a new mutation ID.':'No matching request exists.'});
   }
   async function invoke(name,args) {
-    const tool=names.get(name);if(!tool)throw Error('UNKNOWN_TOOL');
+    const tool=await find(name);if(!tool)throw Error('UNKNOWN_TOOL');
     const mutating=tool.annotations?.readOnlyHint!==true;
     if(mutating&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
     const id=sha(mutating?'mutation:'+args.callId:crypto.randomUUID());

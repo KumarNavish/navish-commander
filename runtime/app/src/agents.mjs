@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { ensureDir, readJson, writeJson, nowIso, isSafeId, sleep } from './util.mjs';
 import { withStateTransaction } from './state-lock.mjs';
-import { startProcessTool, readProcessOutputTool, inspectProcessSession, interactProcessTool, terminateProcessTool, blockedCommand, effectiveBlockedCommands } from './process.mjs';
+import { startProcessTool, readProcessOutputTool, readOutputWindow, inspectProcessSession, interactProcessTool, terminateProcessTool, blockedCommand, effectiveBlockedCommands } from './process.mjs';
 
 function batchesRoot(P){const d=path.join(P.stateRoot,'agent-batches');ensureDir(d);return d}
 function batchPath(P,id){return path.join(batchesRoot(P),validId(id,'batch id')+'.json')}
@@ -22,7 +22,7 @@ function normalizeWorker(w){
   const env=Object.fromEntries(Object.entries(w.env||{}).map(([k,v])=>[String(k),String(v)]));
   const normalized={id,role:String(w.role||id),command,cwd:w.cwd?path.resolve(String(w.cwd)):null,env,startTimeoutMs:bounded(w.startTimeoutMs,300,0,30000,'worker initial wait')};
   if(w.transport!=null){
-    if(!['pipe','pty'].includes(w.transport))throw new Error('invalid worker transport');
+    if(!['pipe','pty','auto'].includes(w.transport))throw new Error('invalid worker transport');
     normalized.transport=w.transport;
   }
   // Keep the v1 fingerprint byte-compatible when no artifact contract is supplied.
@@ -66,11 +66,11 @@ function workerSnapshot(w,P,tailBytes=4096){
   try{
     if(w.sessionId){
       observed=inspectProcessSession(w.sessionId,P);
-      if(observed.pid)observed=readProcessOutputTool({sessionId:w.sessionId,offset:-tailBytes,maxBytes:tailBytes},P);
+      if(observed.pid&&tailBytes!==null)observed={...observed,...readOutputWindow(observed.outputFile,-tailBytes,tailBytes)};
       else if(w.launchError&&observed.state==='unsubmitted')observed={...observed,state:'failed'};
     }else if(w.pid)observed=readProcessOutputTool({pid:w.pid,offset:-tailBytes,maxBytes:tailBytes},P);
     else observed={state:w.launchError?'failed':'unknown'};
-    const artifacts=observed.state==='completed'?checkArtifacts(w):[];
+    const artifacts=observed.state==='completed'&&tailBytes!==null?checkArtifacts(w):[];
     const state=observed.state==='completed'&&artifacts.some(a=>!a.ok)?'failed':observed.state;
     // Return task-relevant data, not environment variables or full shell commands.
     return {id:w.id,role:w.role,cwd:w.cwd||w.resolvedCwd||null,sessionId:w.sessionId||observed.sessionId||null,pid:observed.pid||w.pid||null,
@@ -80,7 +80,7 @@ function workerSnapshot(w,P,tailBytes=4096){
   }catch(e){return {id:w.id,role:w.role,sessionId:w.sessionId||null,pid:w.pid||null,state:'unknown',output:'',statusError:e.code||'SESSION_OBSERVATION_FAILED'}}
 }
 function summarize(batch,P,tailBytes=4096,totalBytes=1048576){
-  const perWorker=Math.max(1,Math.min(tailBytes,Math.floor(totalBytes/batch.workers.length)));
+  const perWorker=tailBytes===null?null:Math.max(1,Math.min(tailBytes,Math.floor(totalBytes/batch.workers.length)));
   const workers=batch.workers.map(w=>workerSnapshot(w,P,perWorker));
   const counts={unsubmitted:0,launching:0,running:0,completed:0,failed:0,uncertain:0,unknown:0};
   for(const w of workers)counts[Object.hasOwn(counts,w.state)?w.state:'unknown']++;
@@ -92,13 +92,18 @@ async function collectWithWait(args,P,defaults={}){
   const wait=bounded(args.wait_ms,0,0,300000,'batch wait'),poll=bounded(args.poll_ms,25,25,2000,'batch poll');
   const tail=bounded(args.maxBytesPerWorker??args.tailBytes,defaults.tail??65536,1,4*1024*1024,'worker output limit');
   const total=bounded(args.maxTotalBytes,1048576,1,4*1024*1024,'batch output limit');
-  const deadline=Date.now()+wait;let snapshot;
+  const deadline=Date.now()+wait;
+  let batch=loadBatch(P,args.batchId),snapshot,stepPoll=Math.min(poll,5);
   for(;;){
-    snapshot=summarize(loadBatch(P,args.batchId),P,1,total);
+    // Only a worker's process state can keep the wait open. Hash and read
+    // artifacts once, for the returned snapshot.
+    snapshot=summarize(batch,P,null,total);
     if(!['running','accepted'].includes(snapshot.state)||Date.now()>=deadline)break;
-    await sleep(Math.min(poll,deadline-Date.now()));
+    await sleep(Math.min(stepPoll,Math.max(1,deadline-Date.now())));
+    if(stepPoll<poll)stepPoll=Math.min(poll,stepPoll*2);
+    if(snapshot.state==='accepted')batch=loadBatch(P,args.batchId);
   }
-  return {...summarize(loadBatch(P,args.batchId),P,tail,total),waitExpired:wait>0&&['running','accepted'].includes(snapshot.state)};
+  return {...summarize(batch,P,tail,total),waitExpired:wait>0&&['running','accepted'].includes(snapshot.state)};
 }
 
 export async function agentBatchStartTool(args,P,config={}){
@@ -162,20 +167,24 @@ export function agentBatchListTool(args,P){
 export async function agentBatchSendTool(args,P){
   const b=loadBatch(P,args.batchId),id=validId(args.workerId,'worker id'),w=b.workers.find(x=>x.id===id);
   if(!w)throw new Error('worker not found');
-  const snapshot=workerSnapshot(w,P,1);if(snapshot.state!=='running')throw new Error('worker is not confirmed running');
-  const r=await interactProcessTool({sessionId:w.sessionId,pid:snapshot.pid,input:String(args.input??''),newline:args.newline!==false,wait_ms:Number(args.wait_ms??args.waitMs??1000),timeout_ms:Number(args.timeout_ms||5000)},P);
+  const snapshot=workerSnapshot(w,P,null);if(snapshot.state!=='running')throw new Error('worker is not confirmed running');
+  const target=w.sessionId?{sessionId:w.sessionId}:{pid:snapshot.pid};
+  const r=await interactProcessTool({...target,input:String(args.input??''),newline:args.newline!==false,wait_ms:Number(args.wait_ms??args.waitMs??1000),timeout_ms:Number(args.timeout_ms||5000)},P);
   return {batchId:b.batchId,workerId:id,...r};
 }
 export async function agentBatchCancelTool(args,P){
   const b=loadBatch(P,args.batchId),selected=args.workerId?[b.workers.find(x=>x.id===validId(args.workerId,'worker id'))]:b.workers;
   if(selected.some(x=>!x))throw new Error('worker not found');
-  const cancelled=[];
-  for(const w of selected){
-    const s=workerSnapshot(w,P,1);
-    if(s.state!=='running'){cancelled.push({workerId:w.id,state:s.state});continue}
-    try{const r=await terminateProcessTool({sessionId:w.sessionId,pid:s.pid,signal:Number(args.signal||15)},P);cancelled.push({workerId:w.id,...r})}
-    catch{cancelled.push({workerId:w.id,state:'uncertain'})}
-  }
+  const cancelled=await Promise.all(selected.map(async w=>{
+    const s=workerSnapshot(w,P,null);
+    if(s.state!=='running'){
+      const state=s.state==='completed'?workerSnapshot(w,P,1).state:s.state;
+      return {workerId:w.id,state};
+    }
+    const target=w.sessionId?{sessionId:w.sessionId}:{pid:s.pid};
+    try{return {workerId:w.id,...await terminateProcessTool({...target,signal:Number(args.signal||15)},P)}}
+    catch{return {workerId:w.id,state:'uncertain'}}
+  }));
   const status=summarize(b,P,512);
   return {batchId:b.batchId,state:cancelled.some(w=>w.state==='uncertain')?'uncertain':status.state,cancelled,status};
 }

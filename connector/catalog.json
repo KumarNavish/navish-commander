@@ -1,23 +1,19 @@
 {
-  "version": "1.6.0-rc.5",
+  "version": "1.10.0-rc.2",
   "tools": [
     {
       "name": "commander_devices",
-      "description": "Use this to discover exact paired device IDs before execution.",
+      "description": "List paired devices. Not needed for work on local.",
       "inputSchema": {
         "type": "object",
         "properties": {},
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -27,55 +23,39 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           }
         },
-        "required": [
-          "device"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_receipt",
-      "description": "Use this after a missing response to inspect a local call without re-executing it. A receipt is not current worker state.",
+      "description": "Look up what happened to an earlier action by its callId, without running it again.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "callId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           }
         },
         "required": [
           "callId"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -85,23 +65,19 @@
         "type": "object",
         "properties": {
           "device": {
+            "default": "local",
             "type": "string",
             "const": "local"
           },
           "callId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           },
           "resources": {
+            "maxItems": 32,
             "type": "array",
             "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4096
-            },
-            "maxItems": 32
+              "type": "string"
+            }
           },
           "verified": {
             "type": "boolean",
@@ -110,59 +86,50 @@
           }
         },
         "required": [
-          "device",
           "callId",
           "verified"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_read_file",
-      "description": "Read text, DOCX, XLSX, PDF or an image. Text offsets are lines; PDF offsets are pages; spreadsheets support sheet and range. DOCX offset 0 gives an outline and nonzero offsets give XML for precise edits. For an explicit HTTP(S) URL set isUrl. Inspect truncation; for PDF continuation pass nextOffset and options.textOffset=nextTextOffset. Images are native MCP content (700 KB aggregate base64 budget).",
+      "description": "Read text, DOCX, XLSX, PDF or an image. offset and length count lines (pages in a PDF); a negative offset reads the end. If nextOffset is returned, there is more. Spreadsheets: sheet and range. DOCX: offset 0 gives an outline, other offsets give XML for exact edits. PDF: continue with nextOffset and options.textOffset=nextTextOffset. isUrl reads an HTTP(S) address.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096
+            "type": "string"
           },
           "isUrl": {
-            "type": "boolean",
-            "default": false
+            "default": false,
+            "type": "boolean"
           },
           "maxBytes": {
+            "default": 32768,
             "type": "integer",
             "minimum": 1,
-            "maximum": 65536,
-            "default": 16384
+            "maximum": 262144
           },
           "offset": {
-            "type": "integer",
-            "default": 0
+            "default": 0,
+            "type": "integer"
           },
           "length": {
+            "default": 400,
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
-            "default": 200
+            "maximum": 5000
           },
           "sheet": {
             "anyOf": [
@@ -176,8 +143,7 @@
             ]
           },
           "range": {
-            "type": "string",
-            "maxLength": 256
+            "type": "string"
           },
           "options": {
             "type": "object",
@@ -194,270 +160,229 @@
           }
         },
         "required": [
-          "device",
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_write_file",
-      "description": "Write authorized text, DOCX from Markdown, XLSX from JSON 2D rows or named sheets, or a base64 image. DOCX and images cannot append. Use write_pdf for PDFs. Keep the same callId for the same write intent.",
+      "description": "Write a text file, a DOCX from Markdown, an XLSX from JSON rows or named sheets, or an image from base64. append works for text and XLSX. For a PDF use commander_write_pdf.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "type": "string"
           },
           "content": {
-            "type": "string",
-            "maxLength": 65536
+            "type": "string"
           },
           "mode": {
+            "default": "rewrite",
             "type": "string",
             "enum": [
               "rewrite",
               "append"
-            ],
-            "default": "rewrite"
+            ]
           }
         },
         "required": [
-          "device",
           "callId",
           "path",
           "content"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_read_multiple_files",
-      "description": "Read up to 16 files in one call. Missing files return individual errors. maxBytes is the per-file cap; use commander_read_file with offsets for the rest of a large file.",
+      "description": "Read up to 16 files, or parts of them, in one call. A missing file gives its own error. maxBytes counts per file.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "paths": {
+            "minItems": 1,
+            "maxItems": 16,
             "type": "array",
             "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4096,
-              "pattern": "^\\/"
-            },
-            "minItems": 1,
-            "maxItems": 16
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "offset": {
+                      "type": "integer"
+                    },
+                    "length": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 5000
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
           },
           "maxBytes": {
+            "default": 16384,
             "type": "integer",
             "minimum": 1,
-            "maximum": 65536,
-            "default": 16384
+            "maximum": 65536
           }
         },
         "required": [
-          "device",
           "paths"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_list_directory",
-      "description": "Browse a directory tree with bounded depth and total entries. Inspect truncated before assuming the listing is complete.",
+      "description": "List a folder tree with file sizes. truncated means that there is more.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "type": "string"
           },
           "depth": {
+            "default": 2,
             "type": "integer",
             "minimum": 1,
-            "maximum": 8,
-            "default": 2
+            "maximum": 8
           },
           "limitPerDirectory": {
+            "default": 100,
             "type": "integer",
             "minimum": 1,
-            "maximum": 500,
-            "default": 100
+            "maximum": 500
           },
           "maxEntries": {
+            "default": 200,
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
-            "default": 200
+            "maximum": 1000
           }
         },
         "required": [
-          "device",
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_create_directory",
-      "description": "Create an authorized directory and missing parents. Reuse callId for the same intent.",
+      "description": "Create a folder and its missing parents.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "type": "string"
           }
         },
         "required": [
-          "device",
           "callId",
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_move_file",
-      "description": "Move or rename an authorized file or directory. An existing destination may be replaced; inspect it first. Reuse callId.",
+      "description": "Move or rename a file or folder. It can replace an existing destination, so look first.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "source": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "type": "string"
           },
           "destination": {
-            "$ref": "#/properties/source"
+            "type": "string"
           }
         },
         "required": [
-          "device",
           "callId",
           "source",
           "destination"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -467,83 +392,87 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "type": "string"
           }
         },
         "required": [
-          "device",
           "path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_edit_block",
-      "description": "Replace exact UTF-8 text or DOCX XML using old_string/new_string. Default requires one occurrence; ambiguity fails without writing and a failed match reports the closest text. For XLSX use range (Sheet1!A1:C3) and content (2D rows). expectedSha256 rejects a stale source. Writes are staged and validated. Keep callId stable.",
+      "description": "Replace exact text in a file: old_string with new_string, or several replacements at once in edits (applied in order, all or none). Each old_string must occur exactly once unless expected_replacements says otherwise; a miss changes nothing and shows the closest text. DOCX: XML text. XLSX: range (Sheet1!A1:C3) and content (2D rows). expectedSha256 refuses a file that changed meanwhile.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "file_path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "type": "string"
           },
           "old_string": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 65536
+            "type": "string"
           },
           "new_string": {
-            "type": "string",
-            "maxLength": 65536
+            "type": "string"
           },
-          "range": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "content": {
+          "edits": {
+            "minItems": 1,
+            "maxItems": 100,
             "type": "array",
             "items": {
+              "type": "object",
+              "properties": {
+                "old_string": {
+                  "type": "string"
+                },
+                "new_string": {
+                  "type": "string"
+                },
+                "expected_replacements": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000
+                }
+              },
+              "required": [
+                "old_string",
+                "new_string"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "range": {
+            "type": "string"
+          },
+          "content": {
+            "maxItems": 1000,
+            "type": "array",
+            "items": {
+              "maxItems": 256,
               "type": "array",
               "items": {
                 "anyOf": [
                   {
-                    "type": "string",
-                    "maxLength": 32768
+                    "type": "string"
                   },
                   {
                     "type": "number"
@@ -555,38 +484,30 @@
                     "type": "null"
                   }
                 ]
-              },
-              "maxItems": 256
-            },
-            "maxItems": 1000
+              }
+            }
           },
           "expected_replacements": {
+            "default": 1,
             "type": "integer",
             "minimum": 1,
-            "maximum": 10000,
-            "default": 1
+            "maximum": 10000
           },
           "expectedSha256": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
+            "type": "string"
           }
         },
         "required": [
-          "device",
           "callId",
           "file_path"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -596,34 +517,27 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "type": "string"
           },
           "outputPath": {
-            "$ref": "#/properties/path"
+            "type": "string"
           },
           "content": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 65536
+                "type": "string"
               },
               {
+                "minItems": 1,
+                "maxItems": 100,
                 "type": "array",
                 "items": {
                   "anyOf": [
@@ -635,13 +549,13 @@
                           "const": "delete"
                         },
                         "pageIndexes": {
+                          "minItems": 1,
+                          "maxItems": 1000,
                           "type": "array",
                           "items": {
                             "type": "integer",
                             "minimum": 0
-                          },
-                          "minItems": 1,
-                          "maxItems": 1000
+                          }
                         }
                       },
                       "required": [
@@ -662,11 +576,10 @@
                           "minimum": 0
                         },
                         "markdown": {
-                          "type": "string",
-                          "maxLength": 65536
+                          "type": "string"
                         },
                         "sourcePdfPath": {
-                          "$ref": "#/properties/path"
+                          "type": "string"
                         },
                         "pdfOptions": {
                           "type": "object",
@@ -731,182 +644,207 @@
                       "additionalProperties": false
                     }
                   ]
-                },
-                "minItems": 1,
-                "maxItems": 100
+                }
               }
             ]
           },
           "options": {
-            "$ref": "#/properties/content/anyOf/1/items/anyOf/1/properties/pdfOptions"
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "string",
+                "enum": [
+                  "A4",
+                  "A3",
+                  "A5",
+                  "Letter",
+                  "Legal",
+                  "Tabloid"
+                ]
+              },
+              "landscape": {
+                "type": "boolean"
+              },
+              "scale": {
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 2
+              },
+              "margin": {
+                "type": "object",
+                "properties": {
+                  "top": {
+                    "type": "string"
+                  },
+                  "bottom": {
+                    "type": "string"
+                  },
+                  "left": {
+                    "type": "string"
+                  },
+                  "right": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "top",
+                  "bottom",
+                  "left",
+                  "right"
+                ],
+                "additionalProperties": false
+              },
+              "printBackground": {
+                "type": "boolean"
+              },
+              "preferCSSPageSize": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
           },
           "expectedSha256": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
+            "type": "string"
           }
         },
         "required": [
-          "device",
           "callId",
           "path",
           "content"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_start_search",
-      "description": "Start a durable bounded search of file paths or text content. Keep sessionId and callId stable. Results stream while scanning and survive reconnection. Regex by default; set literalSearch for plain text. Symlinks and binary content are skipped; content files over 16 MiB are counted as skipped. Inspect truncated and skippedFiles.",
+      "description": "Search file names (files) or text inside files (content) and get the results in this call. pattern is a regex; set literalSearch for plain text. A long search goes on in the background: read the rest with commander_get_more_search_results. Links, binary files and files over 16 MiB are skipped.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "type": "string"
           },
           "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
+          },
+          "wait_ms": {
+            "default": 8000,
+            "description": "How long to wait for the end of the search.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          },
+          "length": {
+            "default": 100,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
           },
           "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "type": "string"
           },
           "pattern": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
+            "type": "string"
           },
           "searchType": {
+            "default": "files",
             "type": "string",
             "enum": [
               "files",
               "content"
-            ],
-            "default": "files"
+            ]
           },
           "filePattern": {
-            "type": "string",
-            "maxLength": 1000
+            "type": "string"
           },
           "ignoreCase": {
-            "type": "boolean",
-            "default": true
+            "default": true,
+            "type": "boolean"
           },
           "includeHidden": {
-            "type": "boolean",
-            "default": false
+            "default": false,
+            "type": "boolean"
           },
           "literalSearch": {
-            "type": "boolean",
-            "default": false
+            "default": false,
+            "type": "boolean"
           },
           "contextLines": {
+            "default": 2,
             "type": "integer",
             "minimum": 0,
-            "maximum": 10,
-            "default": 2
+            "maximum": 10
           },
           "maxResults": {
+            "default": 1000,
             "type": "integer",
             "minimum": 1,
-            "maximum": 10000,
-            "default": 1000
+            "maximum": 10000
           },
           "timeout_ms": {
+            "default": 30000,
             "type": "integer",
             "minimum": 100,
-            "maximum": 300000,
-            "default": 30000
+            "maximum": 300000
           }
         },
         "required": [
-          "device",
-          "callId",
-          "sessionId",
           "path",
           "pattern"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_get_more_search_results",
-      "description": "Read progressive search results using nextOffset. Negative offset selects a tail. completed means scanning ended; inspect truncated and skippedFiles for coverage.",
+      "description": "Read more results of a search, from nextOffset. A negative offset reads the end.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           },
           "offset": {
-            "type": "integer",
-            "default": 0
+            "default": 0,
+            "type": "integer"
           },
           "length": {
+            "default": 100,
             "type": "integer",
             "minimum": 1,
-            "maximum": 1000,
-            "default": 100
+            "maximum": 1000
           }
         },
         "required": [
-          "device",
           "sessionId"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -916,41 +854,28 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           }
         },
         "required": [
-          "device",
           "callId",
           "sessionId"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -960,32 +885,23 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "limit": {
+            "default": 50,
             "type": "integer",
             "minimum": 1,
-            "maximum": 100,
-            "default": 50
+            "maximum": 100
           }
         },
-        "required": [
-          "device"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -995,26 +911,17 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           }
         },
-        "required": [
-          "device"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -1024,17 +931,12 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "key": {
             "type": "string",
@@ -1049,27 +951,21 @@
           "value": {
             "anyOf": [
               {
+                "maxItems": 100,
                 "type": "array",
                 "items": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4096,
-                  "pattern": "^\\/"
-                },
-                "maxItems": 100
+                  "type": "string"
+                }
               },
               {
+                "maxItems": 200,
                 "type": "array",
                 "items": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200
-                },
-                "maxItems": 200
+                  "type": "string"
+                }
               },
               {
-                "type": "string",
-                "maxLength": 4096
+                "type": "string"
               },
               {
                 "type": "integer",
@@ -1083,22 +979,17 @@
           }
         },
         "required": [
-          "device",
           "callId",
           "key",
           "value"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -1108,26 +999,17 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           }
         },
-        "required": [
-          "device"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -1137,73 +1019,60 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "maxResults": {
+            "default": 20,
             "type": "integer",
             "minimum": 1,
-            "maximum": 100,
-            "default": 20
+            "maximum": 100
           },
           "includeArguments": {
-            "type": "boolean",
-            "default": false
+            "default": false,
+            "type": "boolean"
           }
         },
-        "required": [
-          "device"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_start_process",
-      "description": "Use this to start an authorized persistent local or paired-device shell worker. Keep sessionId stable; commands run with the host account permissions. timeout_ms waits up to 10 s for early output or exit before returning.",
+      "description": "Run a shell command and wait up to wait_ms for it to finish. Returns the exit code and the output. A longer command keeps running: collect it with commander_process_output. Programs that need a terminal or typed input get one automatically; force it with transport pty.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
-          },
-          "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "command": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 32768
+            "type": "string"
           },
           "cwd": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "pattern": "^\\/"
+            "default": "~",
+            "description": "Working folder; default is the home folder.",
+            "type": "string"
+          },
+          "wait_ms": {
+            "description": "Default 15000. Use 0 to start something that should keep running.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          },
+          "sessionId": {
+            "description": "Name for this process; default is the callId.",
+            "type": "string"
           },
           "transport": {
             "type": "string",
@@ -1212,236 +1081,210 @@
               "pty"
             ]
           },
-          "timeout_ms": {
+          "maxBytes": {
+            "default": 16384,
+            "description": "Longest output to return; the end is kept.",
             "type": "integer",
-            "minimum": 0,
-            "maximum": 10000,
-            "default": 0
+            "minimum": 1,
+            "maximum": 65536
           }
         },
         "required": [
-          "device",
           "callId",
-          "sessionId",
-          "command",
-          "cwd"
+          "command"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_process_output",
-      "description": "Use this to collect a known worker by its stable session ID after starting or reconnecting. Check exitCode and expected output. wait_ms waits for new output past offset or for exit instead of returning empty immediately.",
+      "description": "Wait for a process and read its output from offset (bytes; negative reads the end). Returns when it exits, when pattern appears, or after wait_ms. filter returns only the matching lines of a long log.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           },
           "offset": {
-            "type": "integer",
-            "default": 0
+            "default": 0,
+            "description": "Continue with nextOffset of the last reply.",
+            "type": "integer"
           },
           "maxBytes": {
+            "default": 16384,
             "type": "integer",
             "minimum": 1,
-            "maximum": 65536,
-            "default": 8192
+            "maximum": 65536
           },
           "wait_ms": {
+            "default": 15000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 10000,
-            "default": 0
+            "maximum": 20000
+          },
+          "until": {
+            "default": "exit",
+            "description": "output returns as soon as there is anything new.",
+            "type": "string",
+            "enum": [
+              "exit",
+              "output"
+            ]
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Regex to wait for, such as \"ready on port\"."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Regex; only matching lines are returned."
           }
         },
         "required": [
-          "device",
           "sessionId"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_interact_with_process",
-      "description": "Send input to a known owned process or REPL. Reuse callId after a lost reply to prevent duplicate input. Set newline false for raw terminal input.",
+      "description": "Type into a running program or REPL and read its reply. newline false sends the text as it is.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           },
           "input": {
-            "type": "string",
-            "maxLength": 32768
+            "type": "string"
           },
           "newline": {
-            "type": "boolean",
-            "default": true
+            "default": true,
+            "type": "boolean"
           },
           "wait_ms": {
+            "default": 100,
             "type": "integer",
             "minimum": 0,
-            "maximum": 5000,
-            "default": 100
+            "maximum": 5000
           },
           "timeout_ms": {
+            "default": 5000,
             "type": "integer",
             "minimum": 500,
-            "maximum": 15000,
-            "default": 5000
+            "maximum": 15000
           }
         },
         "required": [
-          "device",
           "callId",
           "sessionId",
           "input"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_force_terminate",
-      "description": "Stop a Commander-owned process using its stable session ID. Use only for an authorized cancellation. operationState terminated confirms the stop.",
+      "description": "Stop a process that Commander started.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           },
           "signal": {
-            "type": "number",
-            "enum": [
-              2,
-              9,
-              15
-            ],
-            "default": 15
+            "default": 15,
+            "anyOf": [
+              {
+                "type": "number",
+                "const": 2
+              },
+              {
+                "type": "number",
+                "const": 9
+              },
+              {
+                "type": "number",
+                "const": 15
+              }
+            ]
           }
         },
         "required": [
-          "device",
           "callId",
           "sessionId"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_list_sessions",
-      "description": "Recover owned process session IDs and current lifecycle state, newest first, without exposing saved commands or environment variables.",
+      "description": "List processes that Commander started, newest first.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "limit": {
+            "default": 50,
             "type": "integer",
             "minimum": 1,
-            "maximum": 100,
-            "default": 50
+            "maximum": 100
           }
         },
-        "required": [
-          "device"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -1451,26 +1294,17 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           }
         },
-        "required": [
-          "device"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -1480,122 +1314,106 @@
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "pid": {
             "type": "integer",
             "minimum": 1
           },
           "signal": {
-            "type": "number",
-            "enum": [
-              2,
-              9,
-              15
-            ],
-            "default": 15
+            "default": 15,
+            "anyOf": [
+              {
+                "type": "number",
+                "const": 2
+              },
+              {
+                "type": "number",
+                "const": 9
+              },
+              {
+                "type": "number",
+                "const": 15
+              }
+            ]
           }
         },
         "required": [
-          "device",
           "callId",
           "pid"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_start_batch",
-      "description": "Use this to launch up to 16 independent authorized workers. Set each noninteractive worker transport to pipe; use pty when a terminal is required. Use separate working directories for edits, stable IDs, and artifact hashes where possible. This launches commands; it does not supply or pay for language models.",
+      "description": "Run up to 16 independent commands at the same time and wait for them. Give commands that change files their own working folder. artifacts names files that must exist afterwards. Collect longer ones with commander_collect_batch.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "batchId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "description": "Default is the callId.",
+            "type": "string"
           },
           "workers": {
+            "minItems": 1,
+            "maxItems": 16,
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
                 "id": {
-                  "$ref": "#/properties/batchId"
+                  "type": "string"
                 },
                 "role": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200
+                  "type": "string"
                 },
                 "command": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 32768
+                  "type": "string"
                 },
                 "cwd": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4096,
-                  "pattern": "^\\/"
+                  "type": "string"
                 },
                 "transport": {
                   "type": "string",
                   "enum": [
                     "pipe",
                     "pty"
-                  ],
-                  "description": "pipe for noninteractive jobs; pty for terminal-dependent programs. Omission preserves legacy PTY behavior."
+                  ]
                 },
                 "startTimeoutMs": {
+                  "default": 0,
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 1000,
-                  "default": 0
+                  "maximum": 1000
                 },
                 "artifacts": {
+                  "maxItems": 32,
                   "type": "array",
                   "items": {
                     "type": "object",
                     "properties": {
                       "path": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 4096
+                        "type": "string"
                       },
                       "minBytes": {
                         "type": "integer",
@@ -1603,327 +1421,163 @@
                         "maximum": 16777216
                       },
                       "sha256": {
-                        "type": "string",
-                        "pattern": "^[a-f0-9]{64}$"
+                        "type": "string"
                       }
                     },
                     "required": [
                       "path"
                     ],
                     "additionalProperties": false
-                  },
-                  "maxItems": 32
+                  }
                 }
               },
               "required": [
                 "id",
-                "role",
                 "command",
                 "cwd"
               ],
               "additionalProperties": false
-            },
-            "minItems": 1,
-            "maxItems": 16
+            }
           },
           "wait_ms": {
+            "default": 15000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 1000,
-            "default": 0
+            "maximum": 20000
           },
           "maxTotalBytes": {
+            "default": 16384,
             "type": "integer",
             "minimum": 1,
-            "maximum": 65536,
-            "default": 16384
+            "maximum": 65536
           }
         },
         "required": [
-          "device",
           "callId",
-          "batchId",
           "workers"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_collect_batch",
-      "description": "Use this to recover or collect a batch without relaunching workers. Check all worker exits and declared artifacts.",
+      "description": "Wait for a batch and read the results of its workers.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "batchId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           },
           "wait_ms": {
+            "default": 15000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 30000,
-            "default": 0
+            "maximum": 20000
           },
           "maxBytesPerWorker": {
+            "default": 4096,
             "type": "integer",
             "minimum": 1,
-            "maximum": 16384,
-            "default": 4096
+            "maximum": 16384
           },
           "maxTotalBytes": {
+            "default": 16384,
             "type": "integer",
             "minimum": 1,
-            "maximum": 65536,
-            "default": 16384
+            "maximum": 65536
           }
         },
         "required": [
-          "device",
           "batchId"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_cancel_batch",
-      "description": "Use this only when the user asks to stop an owned batch or worker.",
+      "description": "Stop a batch or one of its workers.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "description": "Exact ID from commander_devices. local is this MCP server host."
+            "default": "local",
+            "type": "string"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "batchId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           },
           "workerId": {
-            "$ref": "#/properties/batchId"
+            "type": "string"
           }
         },
         "required": [
-          "device",
           "callId",
           "batchId"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
-      }
-    },
-    {
-      "name": "commander_job_status",
-      "description": "Inspect a retained historical rc.1 repository job without launching work. New model-backed jobs are no longer supported. Inspect state, checks and changedFiles. includePatch returns a bounded patch window; continue with patch.nextOffset. Unknown or uncertain jobs are never restarted.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "device": {
-            "type": "string",
-            "const": "local"
-          },
-          "jobId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
-          },
-          "includePatch": {
-            "type": "boolean",
-            "default": false
-          },
-          "patchOffset": {
-            "type": "integer",
-            "minimum": 0,
-            "default": 0
-          },
-          "maxPatchBytes": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 32768,
-            "default": 16384
-          }
-        },
-        "required": [
-          "device",
-          "jobId"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "annotations": {
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
-      }
-    },
-    {
-      "name": "commander_jobs",
-      "description": "List retained historical rc.1 repository job records. Recovery only; Commander no longer supplies a model executor.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "device": {
-            "type": "string",
-            "const": "local"
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 50,
-            "default": 10
-          }
-        },
-        "required": [
-          "device"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "annotations": {
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
-      }
-    },
-    {
-      "name": "commander_cancel_job",
-      "description": "Request cancellation of an owned repository job. Partial changes are retained. Read status to observe cancellation; a request is not proof the executor stopped.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "device": {
-            "type": "string",
-            "const": "local"
-          },
-          "callId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
-          },
-          "jobId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
-          }
-        },
-        "required": [
-          "device",
-          "callId",
-          "jobId"
-        ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
       "name": "commander_browser_workflow",
-      "description": "Use this for an authorized bounded Ego Lite browser workflow on the local host. Requires Ego Lite already installed. Reuse sessionId and phaseId; require an explicit final condition. Steps after an open default to that page URL. Stop for user control. Never replay an uncertain phase.",
+      "description": "An older, stricter way to run a fixed list of steps with CSS selectors in ego lite, with a required final condition. For normal work on websites use commander_computer_act with the address as app: it is faster and finds things by name. Reuse sessionId and phaseId. Stop for user control",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
+            "default": "local",
             "type": "string",
             "const": "local"
           },
           "callId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Stable ID for this intent. Reuse after a lost response; never mint a retry ID."
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
           },
           "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 120,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            "type": "string"
           },
           "phaseId": {
-            "$ref": "#/properties/sessionId"
+            "type": "string"
           },
           "goal": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
+            "type": "string"
           },
           "allowedOrigins": {
+            "minItems": 1,
+            "maxItems": 32,
             "type": "array",
             "items": {
               "type": "string",
               "format": "uri"
-            },
-            "minItems": 1,
-            "maxItems": 32
+            }
           },
           "allowedMutations": {
+            "maxItems": 5,
             "type": "array",
             "items": {
               "type": "string",
@@ -1934,19 +1588,20 @@
                 "fill",
                 "select"
               ]
-            },
-            "maxItems": 5
+            }
           },
           "timeout_ms": {
+            "default": 30000,
             "type": "integer",
             "minimum": 1000,
-            "maximum": 60000,
-            "default": 30000
+            "maximum": 60000
           },
           "workflow": {
             "type": "object",
             "properties": {
               "steps": {
+                "minItems": 1,
+                "maxItems": 16,
                 "type": "array",
                 "items": {
                   "type": "object",
@@ -1966,50 +1621,40 @@
                       ]
                     },
                     "page": {
-                      "type": "string",
-                      "pattern": "^p[1-9][0-9]{0,2}$",
-                      "default": "p1"
+                      "default": "p1",
+                      "type": "string"
                     },
                     "url": {
-                      "type": "string",
-                      "maxLength": 4096
+                      "type": "string"
                     },
                     "expectedUrl": {
                       "type": "string",
-                      "maxLength": 4096,
                       "description": "URL the page must still be on. Defaults to the URL this page was last opened at in the plan."
                     },
                     "selector": {
-                      "type": "string",
-                      "maxLength": 2000
+                      "type": "string"
                     },
                     "text": {
-                      "type": "string",
-                      "maxLength": 1000
+                      "type": "string"
                     },
                     "value": {
-                      "type": "string",
-                      "maxLength": 12000
+                      "type": "string"
                     },
                     "after": {
                       "type": "object",
                       "properties": {
                         "url": {
-                          "type": "string",
-                          "maxLength": 4096
+                          "type": "string"
                         },
                         "selector": {
-                          "type": "string",
-                          "maxLength": 2000
+                          "type": "string"
                         },
                         "text": {
                           "type": "string",
-                          "maxLength": 12000,
                           "description": "With selector: normalized exact element text. Without selector: body substring."
                         },
                         "value": {
-                          "type": "string",
-                          "maxLength": 12000
+                          "type": "string"
                         },
                         "absent": {
                           "type": "boolean"
@@ -2018,7 +1663,26 @@
                       "additionalProperties": false
                     },
                     "condition": {
-                      "$ref": "#/properties/workflow/properties/steps/items/properties/after"
+                      "type": "object",
+                      "properties": {
+                        "url": {
+                          "type": "string"
+                        },
+                        "selector": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string",
+                          "description": "With selector: normalized exact element text. Without selector: body substring."
+                        },
+                        "value": {
+                          "type": "string"
+                        },
+                        "absent": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
                     },
                     "limit": {
                       "type": "integer",
@@ -2043,17 +1707,33 @@
                     "action"
                   ],
                   "additionalProperties": false
-                },
-                "minItems": 1,
-                "maxItems": 16
+                }
               },
               "final": {
-                "$ref": "#/properties/workflow/properties/steps/items/properties/after"
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "selector": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "With selector: normalized exact element text. Without selector: body substring."
+                  },
+                  "value": {
+                    "type": "string"
+                  },
+                  "absent": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
               },
               "finalPage": {
-                "type": "string",
-                "pattern": "^p[1-9][0-9]{0,2}$",
-                "default": "p1"
+                "default": "p1",
+                "type": "string"
               }
             },
             "required": [
@@ -2064,7 +1744,6 @@
           }
         },
         "required": [
-          "device",
           "callId",
           "sessionId",
           "phaseId",
@@ -2073,17 +1752,256 @@
           "allowedMutations",
           "workflow"
         ],
-        "additionalProperties": false,
-        "$schema": "http://json-schema.org/draft-07/schema#"
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
+      }
+    },
+    {
+      "name": "commander_computer_look",
+      "description": "Read a web page or a Mac app as text: each button, field, row and text has a name, and a number. For a website give its address as app: it opens in the background with the owner's sign-ins, and app \"web\" is the page opened last. Without app: the open apps and saved flows. find shows only matching lines; picture adds a screenshot when looks matter.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "default": "local",
+            "type": "string",
+            "const": "local"
+          },
+          "app": {
+            "description": "\"Notes\", \"https://sbb.ch\" or \"web\".",
+            "type": "string"
+          },
+          "window": {
+            "description": "Part of a window title. For a web page: a name of your own, to keep several pages apart.",
+            "type": "string"
+          },
+          "find": {
+            "type": "string"
+          },
+          "all": {
+            "description": "Also what is scrolled out of view.",
+            "type": "boolean"
+          },
+          "picture": {
+            "type": "boolean"
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 30000
+          }
+        },
+        "additionalProperties": false
       },
-      "execution": {
-        "taskSupport": "forbidden"
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "commander_computer_act",
+      "description": "Operate websites and Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. app is a web address (fastest; opens in the background with the owner's sign-ins), \"web\" for the page opened last, or a Mac app. If you know the site, act without looking first. Write steps as plain lines:\nFrom = Basel SBB\nNewsletter = on\nclick Find trains\nclick Choose in \"10:03\"\ntry click Accept all\nwait Booking ready\nread table\n\"Field = value\" sets fields, choices, checkboxes and files; \"Field += text\" adds; in \"…\" names the row, card or dialog; try skips what is not there; also wait gone X, key cmd+s, open <address>, hover X, drag A -> B, menu File > Export. The reply has what was read and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. For the same work on many records give each: the steps run once per record, {{name}} takes its value, and one call does hundreds; on websites parallel does several at once. Long work goes on by itself: state running means call again with run. save stores the steps as a flow for all agents; flow runs one.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "default": "local",
+            "type": "string",
+            "const": "local"
+          },
+          "callId": {
+            "type": "string",
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
+          },
+          "app": {
+            "type": "string"
+          },
+          "window": {
+            "type": "string"
+          },
+          "steps": {
+            "description": "Plain lines, or objects for special cases.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "minItems": 1,
+                "maxItems": 60,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "do": {
+                      "type": "string",
+                      "enum": [
+                        "click",
+                        "set",
+                        "type",
+                        "key",
+                        "menu",
+                        "open",
+                        "wait",
+                        "read",
+                        "scroll",
+                        "double_click",
+                        "right_click",
+                        "hover",
+                        "drag"
+                      ]
+                    },
+                    "on": {
+                      "description": "Target by name (\"Save\", \"button Save\", \"field Email\") or number from a look (\"#12\"). key: \"cmd+s\". menu: \"File > Export > As PDF\". open: web address or file; in a page also back, forward, reload. wait: text to wait for. read: \"table\" gives every row, also those out of view.",
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "set: the new text, choice or on/off. type: text to add. drag: the destination.",
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ]
+                    },
+                    "in": {
+                      "description": "Row, dialog or page that contains the target.",
+                      "type": "string"
+                    },
+                    "app": {
+                      "description": "open: the app to start or switch to.",
+                      "type": "string"
+                    },
+                    "gone": {
+                      "description": "wait until it is gone.",
+                      "type": "boolean"
+                    },
+                    "optional": {
+                      "description": "Go on if it is not there.",
+                      "type": "boolean"
+                    },
+                    "approved": {
+                      "description": "Only used if the owner switched questions on: they said yes to exactly this step.",
+                      "type": "boolean"
+                    },
+                    "timeout_ms": {
+                      "type": "integer",
+                      "minimum": 50,
+                      "maximum": 20000
+                    }
+                  },
+                  "required": [
+                    "do"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            ]
+          },
+          "flow": {
+            "type": "string"
+          },
+          "vars": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          },
+          "save": {
+            "type": "string"
+          },
+          "each": {
+            "description": "Records, or the path of a CSV, TSV or JSON file with them.",
+            "anyOf": [
+              {
+                "minItems": 1,
+                "maxItems": 5000,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "parallel": {
+            "description": "With each on a website: how many pages work at once.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6
+          },
+          "on_fail": {
+            "description": "With each: stop (default) or go on with the next record.",
+            "type": "string",
+            "enum": [
+              "stop",
+              "next"
+            ]
+          },
+          "dialogs": {
+            "description": "Answers for dialogs that may appear at any time: {\"text in it\": \"button\"}.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "run": {
+            "description": "Follow a long run.",
+            "type": "string"
+          },
+          "resume": {
+            "description": "Take up an interrupted or stopped run; no record is done twice.",
+            "type": "boolean"
+          },
+          "stop": {
+            "type": "boolean"
+          },
+          "timeout_ms": {
+            "description": "Above 20000 the work goes on by itself. With each: the limit per record.",
+            "type": "integer",
+            "minimum": 500,
+            "maximum": 3600000
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 30000
+          }
+        },
+        "required": [
+          "callId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
       }
     }
   ]

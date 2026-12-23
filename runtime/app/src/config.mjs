@@ -25,14 +25,40 @@ export function paths(env=process.env){
   };
 }
 
+const initializedBases=new Set();
+const configCache=new Map();
+
 export function ensureBase(P=paths()){
+  const key=`${P.configRoot}\0${P.stateRoot}\0${P.dataRoot}`;
+  if(initializedBases.has(key)&&fs.existsSync(P.configFile)&&fs.existsSync(P.sessionsDir)&&fs.existsSync(P.receiptsDir)) return P;
   [P.configRoot,P.stateRoot,P.dataRoot,P.receiptsDir,P.sessionsDir,path.dirname(P.controlPrivateKey),P.controlReceiptsDir].forEach(x=>ensureDir(x));
   if(!fs.existsSync(P.configFile)) writeJson(P.configFile,{version:1,allowedDirectories:[],browserCommand:null,outputLimitBytes:1048576},0o600);
   if(!fs.existsSync(P.devicesFile)) writeJson(P.devicesFile,{version:1,devices:{}},0o600);
   if(!fs.existsSync(P.uncertainFile)) writeJson(P.uncertainFile,{version:1,resources:{}},0o600);
+  initializedBases.add(key);
   return P;
 }
-export function loadConfig(P=paths()){ ensureBase(P); return readJson(P.configFile); }
+export function loadConfig(P=paths()){
+  const key=`${P.configRoot}\0${P.stateRoot}\0${P.dataRoot}`;
+  if(initializedBases.has(key)){
+    try{
+      const st=fs.statSync(P.configFile);
+      const cached=configCache.get(P.configFile);
+      if(cached&&cached.mtimeMs===st.mtimeMs&&cached.size===st.size) return cached.value;
+      const value=readJson(P.configFile);
+      configCache.set(P.configFile,{mtimeMs:st.mtimeMs,size:st.size,value});
+      return value;
+    }catch{
+      initializedBases.delete(key);
+      configCache.delete(P.configFile);
+    }
+  }
+  ensureBase(P);
+  const st=fs.statSync(P.configFile);
+  const value=readJson(P.configFile);
+  configCache.set(P.configFile,{mtimeMs:st.mtimeMs,size:st.size,value});
+  return value;
+}
 export function loadDevices(P=paths()){ ensureBase(P); return readJson(P.devicesFile); }
 export function saveDevices(d,P=paths()){ writeJson(P.devicesFile,d,0o600); }
-export function saveConfig(c,P=paths()){ writeJson(P.configFile,c,0o600); }
+export function saveConfig(c,P=paths()){ writeJson(P.configFile,c,0o600); configCache.delete(P.configFile); }

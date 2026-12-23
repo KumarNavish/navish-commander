@@ -1,6 +1,6 @@
 {
   "name": "@kumnav/navish-commander",
-  "version": "1.6.0-rc.5",
+  "version": "1.10.0-rc.2",
   "private": true,
   "description": "Durable local execution and parallel worker orchestration over MCP",
   "type": "module",
@@ -9,12 +9,12 @@
     "node": ">=22.16.0"
   },
   "bin": {
-    "navish-mcp": "src/server.mjs",
+    "navish-mcp": "src/live.mjs",
     "navish": "runtime/app/bin/navish.mjs"
   },
   "scripts": {
     "test": "node scripts/test.mjs",
-    "test:mcp": "node --test test/*.test.mjs",
+    "test:mcp": "node scripts/test.mjs mcp",
     "bundle": "node scripts/bundle.mjs",
     "benchmark": "node scripts/benchmark.mjs"
   },
@@ -22,14 +22,14 @@
     "@modelcontextprotocol/sdk": "1.32.1",
     "@netlify/blobs": "11.1.0",
     "exceljs": "4.4.0",
-    "fast-xml-parser": "5.11.1",
+    "fast-xml-parser": "5.12.1",
     "markdown-it": "14.3.3",
     "pdf-lib": "1.17.1",
     "pizzip": "3.2.0",
     "pngjs": "7.0.0",
-    "puppeteer-core": "25.11.0",
+    "puppeteer-core": "25.19.0",
     "unpdf": "1.8.1",
-    "zod": "^3.25.0"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "2.1.2",
@@ -38,7 +38,8 @@
   "overrides": {
     "tmp": "0.2.7",
     "exceljs": {
-      "uuid": "11.1.1"
+      "uuid": "11.1.1",
+      "unzipper": "0.12.5"
     }
   }
 }
