@@ -33,15 +33,20 @@ export function checkedCatalog(c){
   for(const t of c.tools)if(!/^commander_[a-z_]{1,60}$/.test(t?.name??'')||t.inputSchema?.type!=='object'||typeof (t.description??'')!=='string')throw Error('INVALID_CATALOG');
   return {version:c.version,...(typeof c.instructions==='string'&&c.instructions?{instructions:c.instructions.slice(0,4000)}:{}),tools:c.tools};
 }
+/** Cloudflare can refuse to start the relay at all, for example after a daily limit. Say so, and the clients take the other way. */
+async function relay(env,req){
+  try{return await env.CHANNEL.get(env.CHANNEL.idFromName('owner'),{locationHint:'weur'}).fetch(req);}
+  catch(e){return json({error:'RELAY_NOT_STARTED',reason:String(e?.message??e).slice(0,160)},503);}
+}
 export default {
   async fetch(req,env){
     const path=new URL(req.url).pathname;
-    if(path==='/health'&&req.method==='GET')return env.CHANNEL.get(env.CHANNEL.idFromName('owner'),{locationHint:'weur'}).fetch(req);
+    if(path==='/health'&&req.method==='GET')return relay(env,req);
     if(PUBLIC_PATHS.has(path)){
       if(!env.CONNECTOR_ORIGIN||!env.CONNECTOR_SECRET)return json({error:'CONNECTOR_NOT_CONFIGURED'},503);
       // OAuth, SDK parsing and durable execution run inside the Durable Object.
       // The outer free-plan Worker only routes; it does not need paid CPU limits.
-      return env.CHANNEL.get(env.CHANNEL.idFromName('owner'),{locationHint:'weur'}).fetch(req);
+      return relay(env,req);
     }
     if(path==='/agent'&&req.method==='GET'&&req.headers.get('upgrade')?.toLowerCase()==='websocket'){
       const protocols=(req.headers.get('sec-websocket-protocol')??'').split(',').map(s=>s.trim());
@@ -50,7 +55,7 @@ export default {
       if(!await authenticated(req.headers.get('authorization')?.replace(/^Bearer /,''),env.SERVER_TOKEN))return json({error:'UNAUTHORIZED'},401);
       if(req.method!=='POST'||!['/invoke','/receipt','/status','/catalog','/approve','/approval'].includes(path))return json({error:'NOT_FOUND'},404);
     }
-    return env.CHANNEL.get(env.CHANNEL.idFromName('owner'),{locationHint:'weur'}).fetch(req);
+    return relay(env,req);
   }
 };
 

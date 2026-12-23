@@ -6,7 +6,7 @@ import {boundResultEnvelopeWithJson} from './result-envelope.mjs';
 export const DEFAULT_CHANNEL_MAX_INFLIGHT=16;
 export const MAX_CHANNEL_INFLIGHT_LIMIT=24;
 
-export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,present,catalog,approve,WebSocketImpl=WebSocket,log=console.error}) {
+export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,present,catalog,approve,onState,WebSocketImpl=WebSocket,log=console.error}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');
   const concurrency=Number.isInteger(maxInflight)?Math.min(Math.max(1,maxInflight),MAX_CHANNEL_INFLIGHT_LIMIT):DEFAULT_CHANNEL_MAX_INFLIGHT;
   let backoff=1000,since=0;
@@ -71,7 +71,7 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,ma
             if(!ready){ready=true;log(JSON.stringify({event:'channel-ready',maxInflight:concurrency}));
               // The hosted side takes its tool list from this computer, so an update here is an update everywhere. An older hosted side does not know this message and must not get it.
               if(message.takesCatalog&&catalog)Promise.resolve().then(catalog).then(async c=>{const m=await encodeChannelMessage({type:'catalog',catalog:c});if(!settled&&ws.readyState===1)ws.send(m);}).catch(e=>log(JSON.stringify({event:'catalog-not-sent',code:e.message})));}
-            since=Date.now();
+            since=Date.now();onState?.(true);
             return;
           }
           // A program wants to connect. Only the owner answers, in a window on this computer.
@@ -116,7 +116,7 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,ma
     }
     await Promise.allSettled(inflight.values());
     // Only a connection that lasted counts. One that ends right after its start must not come back every second all day.
-    if(since&&Date.now()-since>20000)backoff=1000;since=0;
+    if(since&&Date.now()-since>20000)backoff=1000;since=0;onState?.(false);
     if(!stopped()){
       // Bounded symmetric jitter (+/-15%) avoids synchronized reconnect storms.
       const waitMs=Math.round(backoff*(0.85+Math.random()*0.3));

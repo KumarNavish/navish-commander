@@ -1,3 +1,10 @@
+# Runtime 1.10.0-rc.4 / personal connector 0.8.3 candidate: two ways between cloud chats and the computer
+
+- If Cloudflare does not run the relay, calls go through the front door on Netlify, and the computer asks there for work. Both start by themselves and end some minutes after the relay is back. A call keeps its operation ID on both ways, and the journal on the computer runs an ID once: in the test the same call arrives over both ways at the same moment, with one effect and the same reply.
+- A reply that is only missing still never causes a second dispatch.
+- `/health` of the relay says why Cloudflare does not start it. Publishing goes on with the front door in that case.
+- `navish-update` says what it is doing.
+
 # Runtime 1.10.0-rc.3 / personal connector 0.8.2 candidate: an update repairs a broken relay
 
 - A relay that answers only with errors accepts no connector, so an update went back, although only its new code could repair the relay. Now an update publishes the hosted code first if the relay is broken. If that is not possible, the new version stays, because the old one could not connect either; `last-update.json` says why.

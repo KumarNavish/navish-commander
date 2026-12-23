@@ -12,11 +12,11 @@ export function createQueue({store,catalog,now=()=>Date.now(),waitMs=40000,delay
     return toolResult({state:request?'queued':'unknown',operationId:id,callId:request?.args?.callId??null,retrySafe:false,
       message:request?'Receipt not observed. Inspect this same operation ID; never submit a new mutation ID.':'No matching request exists.'});
   }
-  async function invoke(name,args) {
+  async function invoke(name,args,_signal,given) {
     const tool=await find(name);if(!tool)throw Error('UNKNOWN_TOOL');
     const mutating=tool.annotations?.readOnlyHint!==true;
     if(mutating&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
-    const id=sha(mutating?'mutation:'+args.callId:crypto.randomUUID());
+    const id=given??sha(mutating?'mutation:'+args.callId:crypto.randomUUID());
     const fingerprint=sha(canonical({name,args}));
     // Independent reads share one network round trip. Validate the durable
     // intent before returning a cached result, even when both already exist.

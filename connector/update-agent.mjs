@@ -85,7 +85,7 @@ async function changeOver(planFile){
   const size=()=>{try{return fs.statSync(log).size;}catch{return 0;}};
   let from=size(),t=Date.now();
   put(JSON.stringify({...JSON.parse(old.config),server:path.join(plan.release,'src/server.mjs')},null,2),plan.plist);
-  let ok=await restart(domain)&&await connected(log,from,wait),relay;
+  let ok=await restart(domain)&&await connected(log,from,plan.broken?Math.min(wait,15000):wait),relay;
   // When the relay is down, the old version could not connect either. The new one stays if it works on this computer, and connects later.
   if(!ok&&plan.channelOrigin&&(relay=await relayState(plan.channelOrigin))!=='ok')ok=await connected(log,from,1000,'"local-server-ready"');
   let state=ok?'updated':'rolled-back';
@@ -126,7 +126,12 @@ async function main(){
   fs.rmSync(probeDir,{recursive:true,force:true});
   if(!/"serverInfo"/.test(probe.stdout))throw Error('The new server does not start: '+String(probe.stderr).slice(-500));
   // A relay that is broken accepts no connector, neither the old nor the new one. Only its new code can repair it, so that goes first.
-  const hosted=config.channelOrigin&&await relayState(config.channelOrigin)==='broken'?(await import('./auto-update.mjs')).publishHosted(root,configPath):undefined;
+  let hosted;
+  if(config.channelOrigin&&await relayState(config.channelOrigin)==='broken'){
+    console.error('The relay does not answer. Its new code and the front door go online first, about two minutes …');
+    hosted=(await import('./auto-update.mjs')).publishHosted(root,configPath);console.error('Hosted part: '+hosted);
+  }
+  const broken=!!hosted&&await relayState(config.channelOrigin)!=='ok';
   const current=sh('plutil',['-extract','EnvironmentVariables.PATH','raw','-o','-',plistPath]);
   const PATH=cleanPath(current.status===0?current.stdout.trim():process.env.PATH);
   let previousRelease=null;try{previousRelease=JSON.parse(fs.readFileSync(path.join(base,'installation.json'))).release;}catch{}
@@ -135,7 +140,7 @@ async function main(){
   if(!process.env.NAVISH_CONNECTOR_LABEL)try{const m=await import('../runtime/app/src/computer.mjs'),c=await import('../runtime/app/src/config.mjs');m.installHelper(c.ensureBase(c.paths()),{host:path.join(base,'current/runtime/app/src/computer-host.mjs'),agents});computer=m.LABEL;}catch(e){computerProblem=e.message;}
   const job=label+'.update',planFile=path.join(base,'update-plan.json'),jobPlist=path.join(base,'update.plist');
   const own=!process.env.NAVISH_CONNECTOR_LABEL,active=own?path.join((await import('../runtime/app/src/config.mjs')).paths().stateRoot,'active-calls'):undefined;
-  fs.writeFileSync(planFile,JSON.stringify({job,computer,active,channelOrigin:config.channelOrigin,hosted,...(own?{root,PATH}:{}),release,previousRelease,configPath,stateDir:config.stateDir,plist:agentPlist({node:process.execPath,release,configPath,stateDir:config.stateDir,PATH}),
+  fs.writeFileSync(planFile,JSON.stringify({job,computer,active,channelOrigin:config.channelOrigin,hosted,broken,...(own?{root,PATH}:{}),release,previousRelease,configPath,stateDir:config.stateDir,plist:agentPlist({node:process.execPath,release,configPath,stateDir:config.stateDir,PATH}),
     manifest:{sourceSha256,connectorSourceSha256:connectorDigest(),release,configPath,agentPath:plistPath}}),{mode:0o600});
   fs.writeFileSync(jobPlist,`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${job}</string><key>ProgramArguments</key><array>${[process.execPath,path.join(release,'connector/update-agent.mjs'),'--change-over',planFile].map(v=>'<string>'+xml(v)+'</string>').join('')}</array><key>RunAtLoad</key><true/><key>EnvironmentVariables</key><dict>${strings({HOME:home,PATH})}</dict><key>StandardErrorPath</key><string>${xml(path.join(base,'update.log'))}</string></dict></plist>`,{mode:0o600});
   const domain='gui/'+process.getuid();sh('launchctl',['bootout',domain+'/'+job]);
