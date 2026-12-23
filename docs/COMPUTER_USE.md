@@ -40,7 +40,7 @@ To operate the owner's own windows of a browser, name the browser as app.
 
 | Example | Result |
 |---|---|
-| `{"app": "https://www.sbb.ch/en", "steps": "From = Basel SBB\nTo = Zürich HB"}` | The next connections with times and prices, 1.6 s from the empty browser to the answer (one run on 23 December 2026) |
+| `{"app": "https://www.sbb.ch/en", "steps": "From = Basel SBB\nTo = Zürich HB"}` | The next connections with times and prices, 1.6 s in one run and 3.5 s in another (Bern to Genève), from opening the site to the answer, on 23 December 2026 |
 
 ## Steps
 
