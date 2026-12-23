@@ -72,7 +72,9 @@ test('two agents have pages of their own; the page stays as it is between calls'
     ok(await l.at('/form','Name = first',{window:'one'}));ok(await l.at('/form','Name = second',{window:'two'}));
     assert.match((await l.look({app:l.app.url+'/form',window:'one'})).text,/Name = "first"/);assert.match((await l.look({app:'web two'})).text,/Name = "second"/);
     const both=await Promise.all([l.run('Name = a\nPro = on',{app:'web one'}),l.run('Name = b\nFree = on',{app:'web two'})]);both.forEach(ok);
-    await assert.rejects(l.look({app:'web three'}),e=>e.code==='NO_PAGE'&&/one, two|two, one/.test(e.message));
+    // More names than there is room for: the page unused for longest gives way, also when all come at once.
+    (await Promise.all(Array.from({length:12},(_,k)=>l.at('/form','Name = '+k,{window:'many'+k})))).forEach(ok);assert.ok(l.s.pages.tabs.length<=7,String(l.s.pages.tabs.length));ok(await l.at('/form','Name = a',{window:'one'}));ok(await l.at('/form','Name = b',{window:'two'}));
+    await assert.rejects(l.look({app:'web three'}),e=>e.code==='NO_PAGE'&&/one, two|two, one|one|two/.test(e.message));
     await assert.rejects(l.look({app:'http://127.0.0.1:1/'}),e=>e.code==='PAGE_NOT_LOADED');
     const p=await l.look({app:'web one',picture:true});assert.equal(p.imageBlocks[0].mimeType,'image/jpeg');assert.ok(p.imageBlocks[0].data.length>2000);
     const size=b=>{for(let i=2;i<b.length;){const m=b[i+1],n=b.readUInt16BE(i+2);if(m>=0xC0&&m<=0xC3)return [b.readUInt16BE(i+7),b.readUInt16BE(i+5)];i+=2+n;}};const [w,h]=size(Buffer.from(p.imageBlocks[0].data,'base64'));assert.equal(w,1200);assert.ok(h>500&&h<1000,'the whole page, only smaller: '+h);
@@ -100,7 +102,7 @@ test('records run in several pages at once; after a crash nothing is done twice'
     const each=Array.from({length:24},(_,k)=>({name:'P'+k,plan:k%2?'Pro':'Free'})),steps='Name = {{name}}\n{{plan}} = on\nclick Save\nread Saved';
     const count=()=>l.app.saved.reduce((m,x)=>m.set(x,(m.get(x)??0)+1),new Map());
     let r=await l.at('/form',steps,{each,parallel:4,callId:'web-1'});assert.equal(r.head.ok,24,JSON.stringify(r));assert.equal(count().size,24);assert.ok([...count().values()].every(n=>n===1));assert.ok(l.app.most>=3,'really at the same time: '+l.app.most);
-    l.app.saved.length=0;const p=l.at('/form',steps,{each,parallel:4,callId:'web-2',timeout_ms:30000});p.catch(()=>{});
+    assert.equal(l.s.pages.tabs.length,0,'the pages of a finished run close');l.app.saved.length=0;const p=l.at('/form',steps,{each,parallel:4,callId:'web-2',timeout_ms:30000});p.catch(()=>{});
     let dir;for(let k=0;k<300;k++){dir=fs.readdirSync(path.join(l.root,'computer-runs')).map(d=>path.join(l.root,'computer-runs',d)).sort((a,b)=>fs.statSync(b).birthtimeMs-fs.statSync(a).birthtimeMs)[0];if(l.app.saved.length>=6)break;await sleep(10);}
     process.kill(JSON.parse(fs.readFileSync(path.join(dir,'worker.json'),'utf8')).pid,'SIGKILL');const cut=await p;assert.equal(cut.head.state,'interrupted',JSON.stringify(cut.head));
     r=await act({run:path.basename(dir),resume:true},l.P);assert.equal(r.head.state,'done',JSON.stringify(r));assert.ok(r.head.notOk>=1&&r.head.notOk<=4);assert.equal(r.head.ok+r.head.notOk,24);assert.ok([...count().values()].every(n=>n===1),'nothing twice');assert.ok(count().size>=r.head.ok);

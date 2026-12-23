@@ -5,7 +5,7 @@
  */
 import fs from 'node:fs';import net from 'node:net';import path from 'node:path';import {fileURLToPath} from 'node:url';import {setTimeout as sleep} from 'node:timers/promises';
 const PAGE=fs.readFileSync(fileURLToPath(new URL('../web/page.js',import.meta.url)),'utf8').trim().replace(/;$/,'');
-const fail=(code,message)=>Object.assign(new Error(message),{code}),DOC=1e7,YES=900001,NO=900002,ANSWER=900003,MAX_PAGES=8;
+const fail=(code,message)=>Object.assign(new Error(message),{code}),DOC=1e7,YES=900001,NO=900002,ANSWER=900003,MAX_PAGES=7;                       // ego lite allows eight in one space; one stays free for a page that a click opens
 const LOST=/find context|context was destroyed|find default execution|navigated or closed|contextId|uniqueContextId/i,GONE=/target closed|session closed|detached|no such target|target .*not found|page .*closed|connection closed|not attached/i;
 const KEYS={return:['Enter','Enter',13,'\r'],enter:['Enter','Enter',13,'\r'],tab:['Tab','Tab',9],escape:['Escape','Escape',27],esc:['Escape','Escape',27],space:[' ','Space',32,' '],' ':[' ','Space',32,' '],delete:['Backspace','Backspace',8],backspace:['Backspace','Backspace',8],
   forwarddelete:['Delete','Delete',46],left:['ArrowLeft','ArrowLeft',37],up:['ArrowUp','ArrowUp',38],right:['ArrowRight','ArrowRight',39],down:['ArrowDown','ArrowDown',40],home:['Home','Home',36],end:['End','End',35],pageup:['PageUp','PageUp',33],pagedown:['PageDown','PageDown',34]};
@@ -147,9 +147,17 @@ export class Pages{
       if(!t)throw fail('NO_PAGE',want?`no page "${name}" is open${all.length?`; open are: ${all.map(t=>t.name).join(', ')}`:''}`:'no page is open; give an address as app');return {tab:t,opened:false};}
     const n=name??hostOf(url);let t=mine.find(t=>t.name===n);
     if(t&&!fresh){await t.pump().catch(()=>{this.drop(t);t=null;});if(t&&(bareUrl(t.asked)===bareUrl(url)&&bareUrl(t.url)===bareUrl(t.landed)||bareUrl(t.url)===bareUrl(url)))return {tab:t,opened:false};}
-    if(!t){const free=this.tabs.filter(t=>!t.owner).sort((a,b)=>a.used-b.used);if(this.tabs.length>=MAX_PAGES&&free[0]){this.drop(free[0]);await free[0].raw.close().catch(()=>{});}t=await this.add(await this.browser.newTab(),n,who);}
+    if(!t)t=await this.room(async()=>this.add(await this.browser.newTab(),n,who));
     return {tab:t,opened:true,url};
   }
+  /** One new page after the other. If there are many, the page that nobody has used for the longest time closes; if all are in use, wait for one. */
+  room(open){
+    const turn=(this.line??Promise.resolve()).then(async()=>{
+      for(const end=Date.now()+15000;this.tabs.length>=MAX_PAGES;){const old=this.tabs.filter(t=>!t.owner).sort((a,b)=>a.used-b.used)[0];if(old)await this.close(old);else if(Date.now()>=end)throw fail('TOO_MANY_PAGES',`${this.tabs.length} pages are in use at the moment; try again when one of them is free`);else await sleep(50);}
+      return open();});
+    this.line=turn.catch(()=>{});return turn;
+  }
+  async close(t){this.drop(t);await t.raw.close().catch(()=>{});}
 }
 const OPS=['tree','wait','settle','press','key','text','mouse','file','shot'],IN_PAGE=new Set(['told','set','hold','slide','read','options','choose','check','focused','place','drop','scroll','rows']),WRITES=new Set(['set','hold','slide','choose','check','drop']);
 export function serve({socket,browser,idleMs=600000,max=8}){
@@ -164,6 +172,7 @@ export function serve({socket,browser,idleMs=600000,max=8}){
       try{if(opened)await tab.go(url);else{await tab.pump();await tab.arrived();}}catch(e){if(GONE.test(e.message)||e.code==='PAGE_CLOSED'){pages.drop(tab);if(q.url){c.tab=null;return handle(c,q);}}throw e;}
       return {page:tab.name,url:tab.url,title:tab.title,opened};}
     let t=c.tab;if(!t)throw fail('NO_PAGE','name the page first');t.used=Date.now();
+    if(q.op==='close'){c.tab=null;await pages.close(t);return {};}
     try{
       if(q.op==='go'){if(q.to==='back'||q.to==='forward'){const h=await t.raw.cdp('Page.getNavigationHistory'),e=h.entries[h.currentIndex+(q.to==='back'?-1:1)];if(!e)throw fail('NOT_FOUND',`there is no page to go ${q.to} to`);const d=t.docs;await t.raw.cdp('Page.navigateToHistoryEntry',{entryId:e.id});for(const until=Date.now()+3000;t.docs===d&&Date.now()<until;){await sleep(5);await t.pump();if((await t.evaluate('location.href').catch(()=>({}))).value===e.url)break;}await t.arrived();return {url:e.url};}
         if(q.to==='reload'){await t.raw.cdp('Page.reload');t.nav=Date.now();await t.arrived();return {url:t.url};}await t.go(q.url);return {url:t.url,title:t.title};}

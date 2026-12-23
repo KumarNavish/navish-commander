@@ -552,7 +552,8 @@ export async function perform(plan,P,{deadline=Infinity,note,skip=new Set(),fail
         shown=d===null?(error?'Screen now:\n':'New screen:\n')+await show(run,after,{max:plan.maxChars??5000,dialog:!!error}):d.length?(own.size?'Also changed:\n':'Changed:\n')+d.slice(0,60).join('\n')+(d.length>60?`\n… ${d.length-60} more`:''):own.size?'Nothing else changed.':'Nothing visible changed.';
       }
       return {error,out:{computer:true,head:{state:error?(error.code==='NEEDS_APPROVAL'?'needs_approval':'stopped'):'done',steps:`${done}/${steps.length}`,ms:Date.now()-started,...(error?{at:at+1,step,code:error.code,why:error.message}:{}),...(w&&run.app?{app:run.app.name}:{}),...(run.windows?.length?{window:run.windows[0].title}:{})},text:[...said,shown].filter(Boolean).join('\n')}};
-    }finally{run.end?.();h.close();}
+      // The pages of a list of records have done their work. After a failure the page stays, so that somebody can look at it.
+    }finally{if(w&&note&&plan.each&&!error)await h.ask('close').catch(()=>{});run.end?.();h.close();}
   };
   const lanes=note&&w?Math.min(plan.parallel??1,todo.length,6):1,all=await Promise.allSettled(Array.from({length:Math.max(1,lanes)},(_,n)=>lane(n).catch(e=>{halt??=e;throw e;})));
   const crash=all.find(r=>r.status==='rejected'),ends=all.filter(r=>r.status==='fulfilled').map(r=>r.value);if(crash)throw crash.reason;
