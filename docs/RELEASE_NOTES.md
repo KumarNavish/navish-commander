@@ -1,3 +1,9 @@
+# Runtime 1.10.0-rc.8 / personal connector 0.8.7 candidate: every call takes the short way
+
+- **The relay writes no call to its database any more.** Calls live in its memory while somebody waits, and the journal on the computer is their only lasting record; the relay asks it for a receipt. A call costs no database row, so the daily limit of the free plan cannot stop the relay again, and no call waits for a disk in the cloud. This replaces the row budget of 0.8.5. Records of older versions stay where they are, unused.
+- Over the front door: two round trips from the chat to the computer instead of five, no fixed pause of half a second on the computer, replies through the edge instead of a slower function, and shorter pauses between questions.
+- A call does not wait for the tool list, and a reply does not wait for the disk of the computer.
+
 # Runtime 1.10.0-rc.7 / personal connector 0.8.6 candidate: updates also work on a busy computer
 
 - An automatic update gave up after ten minutes, because it copied 350 MB of libraries at the lowest priority while other programs used the whole computer. The libraries are now there once for all releases that need the same ones, without the tools that only publish and test (150 instead of 400 MB), and usually nothing has to be copied.

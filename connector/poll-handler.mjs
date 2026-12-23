@@ -12,15 +12,17 @@ export function createPoll({agentToken,store,waitMs=5000,delay=ms=>new Promise(r
       const jobs=await Promise.all(listed.blobs.filter(x=>!busy.has(x.key.slice('pending/'.length).slice(0,16))).slice(0,32).map(async x=>{
         const id=x.key.slice('pending/'.length);
         if(!/^[a-f0-9]{64}$/.test(id))return null;
+        const kept=await store.get(x.key,{type:'json'});if(kept?.args)return kept;
+        // Entries of an older version name only the ID.
         const [done,job]=await Promise.all([
           store.get('results/'+id,{type:'json'}),
           store.get('requests/'+id,{type:'json'})]);
-        if(done){await store.delete(x.key);return null;}
+        if(done||!job){await store.delete(x.key);return null;}
         return job;
       }));
       if(jobs.some(Boolean))return Response.json({jobs:jobs.filter(Boolean)},{headers:{'cache-control':'no-store'}});
       if(req.signal.aborted)break;
-      await delay(200);
+      await delay(50);
     }while(Date.now()<until);
     return Response.json({jobs:[]},{headers:{'cache-control':'no-store'}});
   };

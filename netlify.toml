@@ -14,6 +14,15 @@
   function = "mcp"
   path = "/mcp"
 
+# Replies of the computer go to the edge as well: a normal function took 200 to 600 ms longer.
+[[edge_functions]]
+  function = "mcp"
+  path = "/agent/result"
+
+[[edge_functions]]
+  function = "mcp"
+  path = "/agent/heartbeat"
+
 [[headers]]
   for = "/*"
   [headers.values]

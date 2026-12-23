@@ -11,7 +11,7 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {createChannelClient} from '../connector/channel-client.mjs';
 import {runChannelAgent} from '../connector/channel-agent.mjs';
-import {executeJournaledJob} from '../connector/journal.mjs';
+import {executeJournaledJob,recorded} from '../connector/journal.mjs';
 import {sha} from '../connector/auth.mjs';
 import {canonical,toolResult} from '../connector/queue.mjs';
 import {encodeChannelMessage,decodeChannelMessage,MAX_CHANNEL_MESSAGE_BYTES} from '../connector/channel-codec.mjs';
@@ -246,7 +246,7 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     assert.equal((await http('/invoke',first)).structuredContent.code,'MAC_AGENT_OFFLINE');
     // The tools come from the computer; the hosted side has never heard of the last one.
     const live={version:'9.9.9',instructions:'Words from the installed version.',tools:[...catalog.tools,{name:'commander_brand_new',description:'New.',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true}}]};
-    agent=runChannelAgent({origin:'https://channel.example',token:agentToken,catalog:async()=>live,approve:async q=>{questions.push(q);await delay(200);return answer;},WebSocketImpl:LocalSocket,stopped:()=>stopping,log:v=>agentLog.push(v),
+    agent=runChannelAgent({origin:'https://channel.example',token:agentToken,catalog:async()=>live,receipt:id=>recorded(root+'/journal',id),approve:async q=>{questions.push(q);await delay(200);return answer;},WebSocketImpl:LocalSocket,stopped:()=>stopping,log:v=>agentLog.push(v),
       executeJob:(j,upload)=>executeJournaledJob({job:j,stateDir:root+'/journal',call:(name,args)=>{calls++;return client.callTool({name,arguments:args});},
         upload:async r=>{if(drop){drop=false;sockets.at(-1).close();throw Error('TEST_LOST_UPLOAD');}return upload(r);}})});
     for(let i=0;i<100;i++){if((await http('/status',{})).online)break;await delay(50);}
@@ -370,6 +370,7 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     for(const w of workers)assert.equal(fs.readFileSync(w.cwd+'/result','utf8'),w.id);
     phase='Wrangler restart';await stop();await start();
     phase='retained receipt';
+    for(let i=0;i<300&&!(await http('/status',{})).online;i++)await delay(100);
     const retained=await http('/receipt',{id:first.id});assert.equal(retained.structuredContent.state,'completed');
     const before=calls;await http('/invoke',first);assert.equal(calls,before);assert.equal(fs.readFileSync(first.args.path,'utf8'),'once\n');
   }catch(e){console.error({phase,agentLog});console.error(workerLog.replaceAll(serverToken,'[token]').replaceAll(agentToken,'[token]'));throw e;}

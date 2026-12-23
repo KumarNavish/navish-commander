@@ -18,27 +18,25 @@ export function createQueue({store,catalog,now=()=>Date.now(),waitMs=40000,delay
     if(mutating&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(args.callId??''))throw Error('STABLE_CALL_ID_REQUIRED');
     const id=given??sha(mutating?'mutation:'+args.callId:crypto.randomUUID());
     const fingerprint=sha(canonical({name,args}));
-    // Independent reads share one network round trip. Validate the durable
-    // intent before returning a cached result, even when both already exist.
-    let [request,existing,heartbeat]=await Promise.all([
-      store.get('requests/'+id,{type:'json',consistency:'strong'}),
+    // Everything that does not depend on each other shares one round trip, and the pending entry carries the job itself: two round trips
+    // to the computer in place of five. The first writer of an ID wins, so the same ID never stands for two different calls.
+    const candidate={id,name,args,mutating,fingerprint,createdAt:now(),expiresAt:now()+600000};
+    const [saved,existing,heartbeat]=await Promise.all([
+      store.setJSON('requests/'+id,candidate,{onlyIfNew:true}),
       store.get('results/'+id,{type:'json',consistency:'strong'}),
       store.get('agent/heartbeat',{type:'json',consistency:'strong'})]);
-    if(!request) {
-      if(!heartbeat||now()-heartbeat.at>180000)return toolResult({state:'blocked',code:'MAC_AGENT_OFFLINE',dispatched:false,retrySafe:false},true);
-      const candidate={id,name,args,mutating,fingerprint,createdAt:now(),expiresAt:now()+600000};
-      // Publish the immutable intent first. A failed admission must not leave
-      // an orphan queue index that can starve later requests.
-      const saved=await store.setJSON('requests/'+id,candidate,{onlyIfNew:true});
-      request=saved.modified?candidate:await store.get('requests/'+id,{type:'json',consistency:'strong'});
-    }
+    const request=saved.modified?candidate:await store.get('requests/'+id,{type:'json',consistency:'strong'});
     if(!request||request.fingerprint!==fingerprint)throw Error('CALL_ID_CONFLICT');
     if(existing)return existing.response;
+    if(saved.modified&&(!heartbeat||now()-heartbeat.at>180000)){
+      await store.delete('requests/'+id);
+      return toolResult({state:'blocked',code:'MAC_AGENT_OFFLINE',dispatched:false,retrySafe:false},true);
+    }
     // A publication acknowledgement can be lost. Publishing the identical
     // durable request again only restores queue visibility, never a new intent.
-    await store.setJSON('pending/'+id,{id},{onlyIfNew:true});
+    await store.setJSON('pending/'+id,request,{onlyIfNew:true});
     const from=now(),until=Math.min(from+waitMs,end);
-    while(now()<until&&!signal?.aborted){const r=await store.get('results/'+id,{type:'json',consistency:'strong'});if(r)return r.response;await delay(now()-from<10000?200:1000);}
+    while(now()<until&&!signal?.aborted){const r=await store.get('results/'+id,{type:'json',consistency:'strong'});if(r)return r.response;const age=now()-from;await delay(age<3000?50:age<10000?200:1000);}
     return receipt(id);
   }
   async function complete({id,fingerprint,response}) {

@@ -68,6 +68,12 @@ async function saveFinishedRecord(stateDir,id,record,{mutating,compressThreshold
   await atomicWriteBufferAsync(jsonFile,Buffer.from(serialized,'utf8'),{sync:false});
 }
 
+/** What this computer knows about a call: its reply, that it runs, or nothing. */
+export async function recorded(stateDir,id){
+  const r=/^[a-f0-9]{64}$/.test(id)?await loadRecord(stateDir,id):null;
+  return r?.response?{fingerprint:r.fingerprint,response:r.response}:{state:r?'running':'unknown'};
+}
+
 function correlate(job,response){
   let value=response?.structuredContent;
   if(!value){try{value=JSON.parse(response.content.find(c=>c.type==='text').text);}catch{}}
@@ -93,7 +99,7 @@ export async function executeJournaledJob({job,stateDir,call,upload,now=()=>Date
     !Number.isSafeInteger(job.expiresAt)||typeof job.mutating!=='boolean'||
     (job.mutating&&(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(job.args?.callId??'')||job.id!==sha('mutation:'+job.args.callId))))throw Error('INVALID_JOB');
   const file=path.join(stateDir,job.id+'.json');
-  let record=await loadRecord(stateDir,job.id);
+  const receivedAt=now();let record=await loadRecord(stateDir,job.id);
   // The relay normally notices this. Without an answer it would send the job again and again.
   if(record&&record.fingerprint!==job.fingerprint){
     const response=toolResult({state:'failed',code:'CALL_ID_CONFLICT',dispatched:false,retrySafe:false,operationId:job.id,callId:job.args.callId??null},true);
@@ -121,8 +127,12 @@ export async function executeJournaledJob({job,stateDir,call,upload,now=()=>Date
       catch{response=toolResult({state:'uncertain',operationId:job.id,callId:job.args.callId??null,code:'MCP_RESPONSE_NOT_OBSERVED',retrySafe:false},true);}
     }
     response=correlate(job,response);
-    record={id:job.id,fingerprint:job.fingerprint,mutating:job.mutating,state:'finished',finishedAt:now(),response};
-    await saveFinishedRecord(stateDir,job.id,record,{mutating:job.mutating,compressThresholdBytes});
+    record={id:job.id,fingerprint:job.fingerprint,mutating:job.mutating,state:'finished',createdAt:job.createdAt,receivedAt,finishedAt:now(),response};
+    // The reply does not wait for the disk. If this computer stops in between, the record still says "running", and the receipt of the
+    // runtime tells how it ended.
+    const [saved,sent]=await Promise.allSettled([saveFinishedRecord(stateDir,job.id,record,{mutating:job.mutating,compressThresholdBytes}),upload({id:job.id,fingerprint:job.fingerprint,response:record.response})]);
+    for(const r of [saved,sent])if(r.status==='rejected')throw r.reason;
+    return record.response;
   }
   await upload({id:job.id,fingerprint:job.fingerprint,response:record.response});
   return record.response;

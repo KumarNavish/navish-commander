@@ -5,13 +5,15 @@ import {canonical,toolResult} from './queue.mjs';
 /** The tool list of the installed Commander, from the relay. Kept for some seconds; if the relay does not answer, the last known list stays. */
 export function createCatalog({origin,token,shipped,ms=15000,fetchImpl=fetch,now=Date.now}){
   let value=shipped,until=0,asking=null;
-  return ()=>{
+  // A call does not wait for the list: the last known one is good enough, and a tool that is missing in it asks again.
+  return (fresh=true)=>{
     if(now()<until)return Promise.resolve(value);
-    return asking??=(async()=>{
+    const answer=asking??=(async()=>{
       try{const r=await fetchImpl(origin+'/catalog',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}',signal:AbortSignal.timeout(4000)});if(!r.ok)throw Error('CHANNEL_HTTP_'+r.status);const c=await r.json();if(Array.isArray(c?.tools)&&c.tools.length)value=c;until=now()+ms;}
       catch{until=now()+10000;}finally{asking=null;}
       return value;
     })();
+    return fresh?answer:Promise.resolve(value);
   };
 }
 // The channel is the normal way. When the relay itself is broken (it answers with an error of its own), a call goes through the
@@ -22,7 +24,7 @@ export const PATIENCE_MS=55000;
 const BROKEN=/^CHANNEL_HTTP_(5\d\d|429)$/;
 export function createChannelClient({origin,token,catalog,legacyReceipt,standby,health={until:0},fetchImpl=fetch}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');
-  const find=async name=>(typeof catalog==='function'?await catalog():catalog).tools.find(t=>t.name===name);
+  const find=async name=>{for(const fresh of [false,true]){const t=(typeof catalog==='function'?await catalog(fresh):catalog).tools.find(t=>t.name===name);if(t)return t;}};
   async function request(path,value,signal) {
     if(standby&&Date.now()<health.until)throw Error('CHANNEL_HTTP_503');
     const response=await fetchImpl(origin+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},

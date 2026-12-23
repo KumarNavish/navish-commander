@@ -59,7 +59,7 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
     const u=new URL(req.url),p=u.pathname;
     if(u.origin!==origin)return json({error:'INVALID_HOST'},400);
     try {
-      const catalog=await current();
+      let catalog=p==='/mcp'?null:await current(p==='/health');
       if(req.method==='GET'&&p==='/health')return json({service:'navish-commander-personal',transport:'authenticated-mcp',version:catalog.version,connector:buildInfo??null});
       if(req.method==='GET'&&p==='/.well-known/oauth-protected-resource')return json(auth.protectedMetadata);
       if(req.method==='GET'&&p==='/.well-known/oauth-authorization-server')return json(auth.metadata);
@@ -99,6 +99,7 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
       const requestOrigin=req.headers.get('origin');
       if(!auth.requestOriginAllowed(requestOrigin,identity.client_id))return json({error:'INVALID_ORIGIN'},403);
       const parsed=req.method==='POST'?await body(req):undefined;
+      catalog=await current([parsed].flat().some(m=>m?.method==='tools/list'));
       const server=new Server({name:'navish-commander-personal',version:catalog.version},{capabilities:{tools:{}},
         // What Commander can do comes from the installed version. Only the last sentences are about this relay.
         instructions:(catalog.instructions??'Runs shell commands, file work, searches, browser steps and parallel batches on the computer of the owner, for work the owner authorized. You do the thinking; Commander only executes.')
