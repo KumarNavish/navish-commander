@@ -1,3 +1,23 @@
+# Runtime 1.9.0-rc.1 / personal connector 0.7.0 candidate: stress tested, faster, full access
+
+What the stress test found in 1.8.0-rc.1, and what changed:
+
+- **Wrong clicks.** Lists use their rows again for other content. If a table sorted itself in the milliseconds between looking and clicking, the click hit another row: 55 wrong and 4 double actions in 6,990 steps of a very restless simulated app. Now the helper reads the element and its row once more right before it acts. The same steps: 0 wrong, 0 double.
+- **Everything waited for the disk.** Each command forced files onto the disk five times, about 45 ms on a Mac, mostly under the lock that all agents share. One of these writes protects against running a call twice; it now happens outside the lock and in parallel. The others are no longer forced. After a power failure a call whose ending was lost is reported as uncertain and does not run again.
+- **A new process for every command.** The supervisor of a command that has ended now takes the next command.
+- On the Mac of the owner (M1, 16 GB, busy), old and new in turn: one small command 221 to 246 ms before, 111 ms now. With 12 calls at once: 16 calls per second before, 42 now; reading a file meanwhile 1,309 ms before, 136 ms now.
+
+New in computer use, see [computer use](COMPUTER_USE.md):
+
+- `each` runs the steps for every record of a list or a CSV, TSV or JSON file in one call. The work goes on without the agent, survives a crash, and does no record twice.
+- `read` with `table` gives a whole table. `dialogs` answers dialogs that may appear at any time.
+- Agents in different apps work at the same time: 5 agents, 45 steps, 2.8 s together and 17.2 s one after the other.
+- **Agents have full access.** No app is read only, password fields can be filled, and nothing asks for approval unless the owner sets `ask` in `computer.json`. Closed are only Citrix, which shows the data of Die Mobiliar, and the buttons that answer an AI agent's own permission question.
+- A number from a look is now written `#12`. A plain `7` is the button named 7.
+- *Stop* in the menu bar holds for two minutes. Before, the next call simply went on.
+
+What did not work: reading tables with several requests at once (an app answers one at a time), setting drop-down lists without opening them (native lists refuse, Chrome accepts the value and ignores it), and sending keys to a background window.
+
 # Runtime 1.8.0-rc.1 / personal connector 0.6.0 candidate: computer use for every agent
 
 - `commander_computer_look` reads an app as text. `commander_computer_act` runs many steps in one call, waits by itself and returns what changed. Both work with any connected agent, mostly in the background and also for windows in other spaces. See [computer use](COMPUTER_USE.md) for the rules, the measurements and the limits.

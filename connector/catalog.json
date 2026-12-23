@@ -1,5 +1,5 @@
 {
-  "version": "1.8.0-rc.1",
+  "version": "1.9.0-rc.1",
   "tools": [
     {
       "name": "commander_devices",
@@ -1700,7 +1700,7 @@
     },
     {
       "name": "commander_computer_act",
-      "description": "Operate Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. Prefer set (field, choice, checkbox) to click and type. The reply lists the steps and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. needs_approval means: ask the owner first. Works in the background; steps that need the real mouse or keyboard wait until the owner pauses. Passwords are left to the owner. save stores the steps as a flow for all agents ({{name}} marks a value); flow runs one.",
+      "description": "Operate Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. Prefer set (field, choice, checkbox) to click and type. The reply lists the steps and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. Works in the background; steps that need the real mouse or keyboard wait until the owner pauses. For the same work on many records give each: the steps run once per record, {{name}} takes its value, and one call does hundreds. Long work goes on by itself: state running means call again with run. save stores the steps as a flow for all agents; flow runs one.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1743,7 +1743,7 @@
                 },
                 "on": {
                   "type": "string",
-                  "description": "Target by name (\"Save\", \"button Save\", \"field Email\") or number from a look (\"#12\"). key: \"cmd+s\". menu: \"File > Export > As PDF\". open: web address or file. wait: text to wait for."
+                  "description": "Target by name (\"Save\", \"button Save\", \"field Email\") or number from a look (\"#12\"). key: \"cmd+s\". menu: \"File > Export > As PDF\". open: web address or file. wait: text to wait for. read: \"table\" gives every row, also those out of view."
                 },
                 "to": {
                   "anyOf": [
@@ -1777,7 +1777,7 @@
                 },
                 "approved": {
                   "type": "boolean",
-                  "description": "Only after the owner said yes to exactly this step."
+                  "description": "Only used if the owner switched questions on: they said yes to exactly this step."
                 },
                 "timeout_ms": {
                   "type": "integer",
@@ -1809,10 +1809,60 @@
           "save": {
             "$ref": "#/properties/flow"
           },
+          "each": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "minItems": 1,
+                "maxItems": 5000
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Records, or the path of a CSV, TSV or JSON file with them."
+          },
+          "on_fail": {
+            "type": "string",
+            "enum": [
+              "stop",
+              "next"
+            ],
+            "description": "With each: stop (default) or go on with the next record."
+          },
+          "dialogs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Answers for dialogs that may appear at any time: {\"text in it\": \"button\"}."
+          },
+          "run": {
+            "type": "string",
+            "description": "Follow a long run."
+          },
+          "resume": {
+            "type": "boolean",
+            "description": "Take up an interrupted or stopped run; no record is done twice."
+          },
+          "stop": {
+            "type": "boolean"
+          },
           "timeout_ms": {
             "type": "integer",
             "minimum": 500,
-            "maximum": 20000
+            "maximum": 3600000,
+            "description": "Above 20000 the work goes on by itself. With each: the limit per record."
           },
           "maxChars": {
             "type": "integer",

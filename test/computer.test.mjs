@@ -126,7 +126,7 @@ test('OK is judged by the dialog around it',()=>{
 });
 test('keys: Return sends in chats and web texts, not in an editor or a search',()=>{
   const area={role:'AXTextArea'};assert.ok(riskyKey('return',[],{...area,web:true}));assert.ok(riskyKey('return',[],area,'com.tinyspeck.slackmacgap'));assert.ok(!riskyKey('return',[],area,'com.apple.TextEdit'));assert.ok(!riskyKey('return',['shift'],{...area,web:true}));
-  assert.ok(!riskyKey('return',[],{role:'AXTextArea',web:true,name:'Search'}));assert.ok(riskyKey('return',[],{role:'AXGroup',web:true}));assert.ok(riskyKey('return',['cmd'],{}));assert.ok(riskyKey('delete',[],{role:'AXTable'}));assert.ok(!riskyKey('delete',[],{role:'AXTextField'}));assert.ok(!riskyKey('s',['cmd'],{}));
+  assert.ok(!riskyKey('return',[],{role:'AXTextArea',web:true,name:'Search'}));assert.ok(riskyKey('return',[],{role:'AXGroup',web:true}));assert.ok(riskyKey('return',[],{}));assert.ok(riskyKey('return',['cmd'],{}));assert.ok(riskyKey('delete',[],{role:'AXTable'}));assert.ok(!riskyKey('delete',[],{role:'AXTextField'}));assert.ok(!riskyKey('s',['cmd'],{}));
 });
 test('a table is read whole; a long one goes to a file',async()=>{
   const l=await lab();try{let r=await l.run([{do:'read',on:'table'}]);assert.match(r.text,/3 rows\nPerson\tCity\nPerson 1\tBasel/);l.state.rows=4000;r=await l.run([{do:'read',on:'table'}]);

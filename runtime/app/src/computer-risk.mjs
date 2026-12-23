@@ -44,6 +44,7 @@ export function riskyKey(key,mods,f,bundle){
   if(!plainKey)return mods.includes('cmd')&&/^(return|enter|delete|backspace)$/.test(key)||mods.includes('ctrl')&&/^(return|enter)$/.test(key)?'often sends or deletes':null;
   if(key==='return'||key==='enter'){
     if(mods.includes('shift')&&text)return null;
+    if(!role)return 'goes to a field that a program in the background does not name';
     if(SEEK.test(f?.name??'')||f?.sub==='AXSearchField')return null;
     if(role==='AXTextArea'||web&&!text&&!/Button|Link|CheckBox|MenuItem/.test(role))return web||isChat(bundle)?'sends the text in many programs. For a new line use type with "\\n"; to send, name the button':null;
     return !text&&isChat(bundle)?'sends the text in this program':null;

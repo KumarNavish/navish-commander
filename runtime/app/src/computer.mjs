@@ -228,7 +228,7 @@ class Run{
   }
   /** The real mouse and keyboard, and the front of the screen, belong to the owner. Wait for a quiet moment; give the front back afterwards. */
   async quiet(why){
-    for(const end=Date.now()+this.left(6000);;){const {idle}=await this.h.ask('idle');if(idle>=1.3)return;if(Date.now()>=end)throw fail('USER_ACTIVE',`${why} needs a moment without the owner's keyboard and mouse. Try again when they pause`);await sleep(120);}
+    for(const end=Date.now()+this.left(this.patient?50000:9000);;){const {idle}=await this.h.ask('idle');if(idle>=1.3)return;if(Date.now()>=end)throw fail('USER_ACTIVE',`${why} needs a moment without the owner's keyboard and mouse. Try again when they pause`);await sleep(120);}
   }
   async toFront(why){
     const {front}=await this.h.ask('idle');if(front===this.pid)return this.quiet(why);
@@ -408,7 +408,7 @@ export async function act(args,P,config={}){
 export async function perform(plan,P,{deadline=Infinity,note,from=0,failed=0,stopped=()=>false}={}){
   const started=Date.now(),h=await Hands.open(P),list=plan.each??[null],run=new Run(h,Math.min(deadline,started+(plan.limitMs??(note?60000:20000)))),limit=()=>Date.now()+(plan.limitMs??60000);
   let {app}=plan,first=plan.steps,done=[],error=null,at=-1,before=[],steps=first,k=from,step;
-  run.P=P;run.window=plan.window;run.dialogs=plan.dialogs;
+  run.P=P;run.patient=!!note;run.window=plan.window;run.dialogs=plan.dialogs;
   try{
     const b=await h.ask('begin');run.mode=b.ask;
     if(app){if(!await run.use(app)){if(first[0].do!=='open')first=[{do:'open',app},...first];}else before=await run.see();}
