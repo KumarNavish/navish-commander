@@ -103,7 +103,7 @@ The first way already used names for its targets, so it is a favourable baseline
 - An agent must know or see the steps. In an unknown app it needs a look first, and more calls.
 - Programs that draw their own surface (games, some design tools) are read through text recognition. Their clicks need the real mouse.
 - No voice, no live video and no drawing on the screen.
-- Tables are read at the speed of the app: about 1 s for 200 rows with three columns. Asking in parallel does not help, because an app answers one question at a time.
+- Tables are read at the speed of the app: 1 to 5 s for 200 rows with four columns, depending on the load. Asking in parallel does not help, because an app answers one question at a time.
 - Drop-down lists have to be opened. Neither native lists nor lists in Chrome accept a value directly, and keys sent to a background window do not arrive.
 - Between the last check of an element and the press there is about a millisecond in which a list could still move.
 - A page can hide any effect behind a harmless word. The labels are read, not the program behind them.
