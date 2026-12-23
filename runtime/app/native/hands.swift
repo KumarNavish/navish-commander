@@ -395,6 +395,19 @@ func secure(_ e: AXUIElement?) -> Bool {
   return Policy.secretName([str(attr(e, "AXTitle")), str(attr(e, "AXDescription")), str(attr(e, "AXPlaceholderValue")), element(attr(e, "AXTitleUIElement")).flatMap { str(attr($0, "AXValue")) ?? str(attr($0, "AXTitle")) }])
 }
 func focusedIn(_ pid: pid_t) -> AXUIElement? { element(attr(appElement(pid), "AXFocusedUIElement")) }
+/// Real typing goes to whatever has the keyboard. With several windows that can be the wrong one, so the target must have it, or be part of what has it.
+func hasKeyboard(_ e: AXUIElement, _ pid: pid_t) -> Bool {
+  guard let f = focusedIn(pid) else { return false }
+  func inside(_ a: AXUIElement, _ b: AXUIElement) -> Bool { var x: AXUIElement? = a; for _ in 0..<14 { guard let c = x, str(attr(c, "AXRole")) != "AXWindow" else { return false }; if CFEqual(c, b) { return true }; x = element(attr(c, "AXParent")) }; return false }
+  return inside(f, e) || inside(e, f)
+}
+/// Bring the window of an element to the front of its app and give the element the keyboard.
+func aim(_ e: AXUIElement, _ pid: pid_t) -> Bool {
+  let w = element(attr(e, "AXWindow")) ?? { var x: AXUIElement? = e; for _ in 0..<60 { guard let c = x else { return nil }; if str(attr(c, "AXRole")) == "AXWindow" { return c }; x = element(attr(c, "AXParent")) }; return nil }()
+  if let w = w { AXUIElementPerformAction(w, "AXRaise" as CFString); AXUIElementSetAttributeValue(w, "AXMain" as CFString, kCFBooleanTrue) }
+  AXUIElementSetAttributeValue(e, "AXFocused" as CFString, kCFBooleanTrue)
+  let end = now() + 0.8; while !hasKeyboard(e, pid) { if now() > end { return false }; usleep(20000) }; return true
+}
 /// Paste would put the clipboard into a password field.
 func noPaste(_ pid: pid_t, _ title: String) throws { if ["paste", "einfügen", "einsetzen", "coller", "incolla"].contains(where: { norm(title).hasPrefix($0) }), secure(focusedIn(pid)) { throw Fail("PASSWORD_FIELD", "password fields are left to the owner") } }
 func norm(_ s: String) -> String { s.lowercased().replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "").trimmingCharacters(in: .whitespaces) }
@@ -549,7 +562,7 @@ final class Session { let id: Int; var stops: Int; init(_ i: Int) { id = i; stop
 func handle(_ q: J, _ s: Session) throws -> J {
   let op = q["op"] as? String ?? "", pid = pid_t(q["pid"] as? Int ?? 0)
   func target() throws -> AXUIElement { let i = q["ref"] as? Int ?? 0, e = try refs.get(i); try allowed(pidOf(e), write: true); if q["action"] as? String != "AXScrollToVisible" { try same(e, i, told: q["told"] as? Bool ?? false) }; return e }
-  if ["press", "set", "insert", "focus", "key", "text", "mouse", "menu", "shortcut", "activate", "open", "raise"].contains(op) {
+  if ["press", "set", "insert", "focus", "aim", "key", "text", "mouse", "menu", "shortcut", "activate", "open", "raise"].contains(op) {
     try sign.check()
     if sign.stops != s.stops { throw Fail("STOPPED_BY_OWNER", "the owner pressed Stop in the menu bar") }
     if op != "open", op != "activate" { front.hold(pid != 0 ? pid : ((try? refs.get(q["ref"] as? Int ?? 0)).map(pidOf) ?? 0)) }
@@ -585,6 +598,7 @@ func handle(_ q: J, _ s: Session) throws -> J {
     let a = q["attr"] as? String ?? "AXValue"; guard let v = q["value"] else { throw Fail("BAD_REQUEST", "value") }
     var can = DarwinBoolean(false); AXUIElementIsAttributeSettable(e, a as CFString, &can); if !can.boolValue { throw Fail("NOT_SUPPORTED", "\(a) cannot be set") }
     return ["sure": try check(AXUIElementSetAttributeValue(e, a as CFString, v as CFTypeRef), a), "now": String((str(attr(e, a)) ?? "").prefix(20000))]
+  case "aim": let e = try target(); return ["aimed": aim(e, pidOf(e))]
   case "focus": let e = try target(); return ["sure": try check(AXUIElementSetAttributeValue(e, "AXFocused" as CFString, kCFBooleanTrue), "focus"), "now": (attr(e, "AXFocused") as? Bool) ?? false]
   case "insert": let e = try target(); if secure(e) { throw Fail("PASSWORD_FIELD", "password fields are left to the owner") }
     if q["all"] as? Bool == true { var r = CFRange(location: 0, length: (str(attr(e, "AXValue")) ?? "").utf16.count); if let v = AXValueCreate(.cfRange, &r) { AXUIElementSetAttributeValue(e, "AXSelectedTextRange" as CFString, v) } }
@@ -610,6 +624,7 @@ func handle(_ q: J, _ s: Session) throws -> J {
     if op == "mouse" { var h: AXUIElement?; if AXUIElementCopyElementAtPosition(appElement(pid), Float(q["x"] as? Double ?? 0), Float(q["y"] as? Double ?? 0), &h) == .success, let h = h { try refuse(pageLock(h).lock, shows("", str(attr(h, "AXTitle")), str(attr(h, "AXDescription")), nil)) } }
     let to: pid_t? = back ? pid : nil
     if !back { try handsOff() }
+    if op != "mouse", let i = q["ref"] as? Int, !hasKeyboard(try refs.get(i), pid) { throw Fail("NOT_FOCUSED", "another window or field has the keyboard, so nothing was typed") }
     if op == "mouse" { if !back { try mustOwn(pid, CGPoint(x: q["x"] as? Double ?? 0, y: q["y"] as? Double ?? 0)); try handsOff() }; mouse(q, to) } else if op == "text" { typeText(q["text"] as? String ?? "", to, soft: q["soft"] as? Bool ?? false) }
     else { guard let code = keyCodes[(q["key"] as? String ?? "").lowercased()] else { throw Fail("UNKNOWN_KEY", q["key"] as? String ?? "") }
       var f: CGEventFlags = []; for m in q["mods"] as? [String] ?? [] { switch m { case "cmd": f.insert(.maskCommand); case "shift": f.insert(.maskShift); case "alt": f.insert(.maskAlternate); case "ctrl": f.insert(.maskControl); default: throw Fail("UNKNOWN_KEY", m) } }

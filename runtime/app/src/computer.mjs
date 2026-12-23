@@ -234,6 +234,8 @@ class Run{
     const {front}=await this.h.ask('idle');if(front===this.pid)return this.quiet(why);
     await this.quiet(why);this.front??=front;const r=await this.h.ask('activate',{pid:this.pid});if(!r.front)throw fail('NOT_IN_FRONT','macOS did not bring the app to the front');await sleep(60);
   }
+  /** Real typing: the app in front, the right window in front of it, and the keyboard in the right field. Otherwise nothing is typed. */
+  async keyboard(i){await this.toFront('Typing');if(!(await this.h.ask('aim',on(i))).aimed)throw fail('NOT_FOCUSED',`"${i.name}" did not take the keyboard, so nothing was typed`);}
   async giveBack(){if(this.front&&this.front!==this.pid)try{const {front,idle}=await this.h.ask('idle');if(front===this.pid&&idle>0.5)await this.h.ask('activate',{pid:this.front,restore:true});}catch{/* the owner moved on */}this.front=null;}
   async mouse(i,kind,more={}){if(!i.f)throw fail('NO_PLACE',`"${i.name}" has no place on the screen`);await this.toFront('Using the mouse');
     if(!i.pixel){const now=(await this.see()).find(x=>x.ref===i.ref);if(now?.f)i=now;}
@@ -293,7 +295,7 @@ class Run{
     try{const r=await this.h.ask('set',{...on(i),value:want});if(same(r.now)||await taken())return `= ${i.secret?'(hidden)':q(want)}`;}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
     // Some fields accept text only the way a person enters it.
     try{await this.h.ask('focus',on(i));const r=await this.h.ask('insert',{...on(i),text:want,all:true});if(same(r.now)||await taken())return `= ${i.secret?'(hidden)':q(want)}`;}catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
-    await this.toFront('Typing');await this.h.ask('focus',on(i));await this.h.ask('key',{pid:this.pid,key:'a',mods:['cmd']});await this.h.ask('text',{pid:this.pid,text:want,soft:this.soft(i)});await sleep(80);
+    await this.keyboard(i);await this.h.ask('key',{pid:this.pid,ref:i.ref,key:'a',mods:['cmd']});await this.h.ask('text',{pid:this.pid,ref:i.ref,text:want,soft:this.soft(i)});await sleep(80);
     const r=await this.h.ask('read',on(i));if(!same(r.text))throw fail('NOT_ACCEPTED',`the field shows ${q(r.text)} instead`);return `= ${i.secret?'(hidden)':q(want)} (typed)`;
   }
   async key(s){
@@ -346,7 +348,7 @@ class Run{
         await this.h.ask(way.op,{...on(i),text:way.text,value:way.value});let t=before;for(const end=Date.now()+this.left(way.op==='insert'?500:1200);(t=await now())===before&&Date.now()<end;)await sleep(40);
         if(t!==before)return t.includes(add)?'background':`now ${q(t.slice(-160))}`;
       }catch(e){if(e.code!=='NOT_SUPPORTED')throw e;}
-      await this.toFront('Typing');await this.h.ask('text',{pid:this.pid,text:String(s.to),soft:this.soft(i)});return 'typed';}
+      await this.keyboard(i);await this.h.ask('text',{pid:this.pid,ref:i.ref,text:String(s.to),soft:this.soft(i)});return 'typed';}
     if(s.do==='read'&&/^table\b/i.test(one(s.on)))return this.table(s,o);
     if(s.do==='read'){const i=await this.find(s.on,{...o,verb:'read'});if(!i)return null;if(i.pixel||i.kind==='row')return i.name;const r=await this.h.ask('read',{...on(i),end:i.tail});return (r.text||i.name)+(r.length>20000?`\n… ${r.length} characters in all`:'');}
     const i=await this.find(s.on,o);if(!i)return null;await this.guard(i.name,i.kind,s,i);

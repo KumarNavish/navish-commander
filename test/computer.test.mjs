@@ -158,3 +158,8 @@ test('in an unruly app nothing wrong is ever pressed',async()=>{
     const r=await act({app:'Unruly',steps:task.steps,dialogs:{'new version':'Later'}},P);await sleep(50);const j=judge(app.log,task.want,r);await app.close();assert.deepEqual([j.wrong,j.double,j.missing],[0,0,0],`seed ${seed}`);}));
   }finally{if(old)process.env.NAVISH_COMPUTER_SOCKET=old;fs.rmSync(root,{recursive:true,force:true});}
 });
+test('real typing goes into the right window or nowhere',async()=>{
+  const l=await lab();try{l.state.extra=[[70,1,'AXTextArea',{n:'shell',v:'$ ',end:true,f:[20,400,300,100]}]];l.bump();
+    l.state.otherWindow=true;let r=await l.run([{do:'type',on:'shell',to:'ls\n'}]);assert.equal(r.head.code,'NOT_FOCUSED');assert.equal(l.state.last,undefined,'nothing was typed');
+    l.state.otherWindow=false;r=await l.run([{do:'type',on:'shell',to:'ls\n'}]);assert.equal(r.head.state,'done',JSON.stringify(r.head));assert.deepEqual([l.state.last.op,l.state.last.ref,l.state.last.text,l.state.last.soft],['text',70,'ls\n',false]);}finally{await l.end();}
+});

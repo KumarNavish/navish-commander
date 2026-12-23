@@ -1,3 +1,7 @@
+# Runtime 1.9.0-rc.2 / personal connector 0.7.1 candidate: typing goes into the right window
+
+- Some programs, such as Terminal, take text only from the real keyboard. With several windows open, it went to whichever was active. Now Commander raises the window of the target and gives it the keyboard; if another window or field has it at the moment of typing, nothing is typed.
+
 # Runtime 1.9.0-rc.1 / personal connector 0.7.0 candidate: stress tested, faster, full access
 
 What the stress test found in 1.8.0-rc.1, and what changed:
