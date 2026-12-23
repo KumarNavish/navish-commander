@@ -19,6 +19,8 @@ test('main is followed: a new commit is installed once, a failed one is left alo
   const four=version('1.3.0');check();assert.equal(state().installed,four);assert.equal(state().failed,undefined);
   fs.writeFileSync(repo+'/package.json','{"mine":1}');version('1.4.0');assert.equal(check().status,1);assert.match(state().why,/changes of its own/);assert.equal(fs.readFileSync(repo+'/package.json','utf8'),'{"mine":1}');
   git(repo,'checkout','-q','--','package.json');check('--now');assert.equal(state().version,'1.4.0');
+  // A version from an open pull request is installed by hand; main is still behind it and must not take its place.
+  const ahead=(()=>{git(repo,'checkout','-q','-b','ahead');fs.writeFileSync(repo+'/new','1');git(repo,'add','-A');git(repo,'commit','-qm','ahead');return git(repo,'rev-parse','HEAD');})();fs.writeFileSync(base+'/auto-update.json',JSON.stringify({installed:ahead,version:'1.5.0'}));const n=log().length;check();check();assert.equal(log().length,n);assert.match(check('--now').stdout,/newer-than-main/);assert.equal(state().installed,ahead);
   git(repo,'remote','set-url','origin',root+'/nowhere');assert.match(check('--now').stdout,/github-not-reached/);
 });
 test('the change-over waits for running calls, but not for ever',async t=>{

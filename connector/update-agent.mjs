@@ -85,7 +85,11 @@ async function changeOver(planFile){
     fs.writeFileSync(path.join(base,'installation.json'),JSON.stringify({installedAt:new Date().toISOString(),...plan.manifest,previousRelease:plan.previousRelease},null,2),{mode:0o600});
   }else if(old.plist){from=size();put(old.config,old.plist);if(!(await restart(domain)&&await connected(log,from,wait)))state='rolled-back-but-not-connected';}
   fs.writeFileSync(path.join(base,'last-update.json'),JSON.stringify({state,at:new Date().toISOString(),seconds:Math.round((Date.now()-t)/100)/10,release:plan.release,previousRelease:plan.previousRelease},null,2),{mode:0o600});
-  if(ok&&plan.root)try{writeCommands();writeExtension(plan.root);installUpdates({PATH:plan.PATH});}catch(e){console.error(JSON.stringify({event:'local-clients',code:e.message}));}
+  if(ok&&plan.root)try{
+    // Which commit is installed, also when somebody ran this by hand. The automatic update starts from there.
+    const file=path.join(base,'auto-update.json'),commit=sh('git',['-C',plan.root,'rev-parse','HEAD']);let was={};try{was=JSON.parse(fs.readFileSync(file,'utf8'));}catch{}
+    if(commit.status===0)fs.writeFileSync(file,JSON.stringify({installed:commit.stdout.trim(),version:JSON.parse(fs.readFileSync(path.join(plan.root,'package.json'),'utf8')).version,...(was.libraries?{libraries:was.libraries}:{}),at:new Date().toISOString()},null,2));
+    writeCommands();writeExtension(plan.root);installUpdates({PATH:plan.PATH});}catch(e){console.error(JSON.stringify({event:'local-clients',code:e.message}));}
   // The helper for computer use starts again on demand, from the new release.
   if(ok&&plan.computer)sh('launchctl',['kill','SIGTERM',domain+'/'+plan.computer]);
   sh('launchctl',['bootout',domain+'/'+plan.job]);

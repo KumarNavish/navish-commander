@@ -16,12 +16,15 @@ const save=s=>{fs.writeFileSync(file+'.new',JSON.stringify(s,null,2));fs.renameS
 async function main(){
   const s=read(file),remote=git('ls-remote','origin','refs/heads/main')?.split(/\s/)[0];
   if(!/^[a-f0-9]{40}$/.test(remote??'')){if(now)say({state:'github-not-reached'});return;}
-  if(!now&&(remote===s.installed||remote===s.failed))return;
+  if(remote===s.installed||!now&&(remote===s.failed||remote===s.older)){if(now)say({state:'up-to-date',version:s.version});return;}
   try{fs.mkdirSync(lock);}catch{if(Date.now()-(fs.statSync(lock,{throwIfNoEntry:false})?.mtimeMs??0)<30*60000){if(now)say({state:'another-update-runs'});return;}}
   const was=git('rev-parse','HEAD'),stop=why=>{if(was&&git('rev-parse','HEAD')!==was)git('checkout','-q','--detach',was);save({...s,failed:remote,why,at:new Date().toISOString()});say({state:'not-installed',commit:remote.slice(0,7),why});process.exitCode=1;};
   try{
     if(git('status','--porcelain','--untracked-files=no')!=='')return stop(`${repo} has changes of its own`);
-    if(git('fetch','-q','origin','refs/heads/main')===null||git('checkout','-q','--detach',remote)===null)return stop('git could not get the version');
+    if(git('fetch','-q','origin','refs/heads/main')===null)return stop('git could not get the version');
+    // Installed can be newer than main, while a pull request is still open. Never go back to something that is already contained in it.
+    if(s.installed&&git('merge-base','--is-ancestor',remote,s.installed)!==null){save({...s,older:remote});if(now)say({state:'installed-is-newer-than-main',version:s.version});return;}
+    if(git('checkout','-q','--detach',remote)===null)return stop('git could not get the version');
     // Our own version number is in this file as well, and it says nothing about the libraries.
     const l=read(path.join(repo,'package-lock.json'));delete l.version;if(l.packages?.[''])delete l.packages[''].version;const sum=crypto.createHash('sha256').update(JSON.stringify(l)).digest('hex');
     if(sum!==s.libraries||!fs.existsSync(path.join(repo,'node_modules/@modelcontextprotocol/sdk/package.json'))){const r=run('npm',['ci','--ignore-scripts','--no-audit','--no-fund'],{timeout:600000});if(r.status!==0)return stop('npm: '+String(r.stderr).slice(-300));}
