@@ -126,10 +126,13 @@ export class Tab{
   }
   async file({ref,told,files}){const {objectId}=await this.evaluate(`__nc("element",${JSON.stringify({ref,told})})`,{returnByValue:false});this.acted=Date.now();await this.raw.cdp('DOM.setFileInputFiles',{files,objectId});return this.call('read',{ref});}
   async shot({maxWidth=1200}){
-    const m=(await this.evaluate('[innerWidth,innerHeight,devicePixelRatio]')).value,clip={x:0,y:0,width:m[0],height:m[1],scale:Math.min(1,maxWidth/m[0])/m[2]};
     // On a hidden page the first picture after a change often never comes. Once that request is given up, the next one is answered at once.
-    // A picture changes nothing, so it can be asked for again.
-    for(let k=0;;k++)try{return {jpeg:(await this.raw.cdp('Page.captureScreenshot',{format:'jpeg',quality:70,clip},{timeout:[700,1500,3000,6000][k]})).data};}catch(e){if(k>2||!/timed? ?out/i.test(e.message))throw fail('NO_PICTURE','the browser gave no picture: '+e.message);}}
+    // A picture changes nothing, so it can be asked for again. It is taken whole and made smaller here: asked for a smaller one, the browser
+    // gives an enlarged corner after a request that was given up.
+    let data;for(let k=0;!data;k++)try{data=(await this.raw.cdp('Page.captureScreenshot',{format:'jpeg',quality:80},{timeout:[700,1500,3000,6000][k]})).data;}catch(e){if(k>2||!/timed? ?out/i.test(e.message))throw fail('NO_PICTURE','the browser gave no picture: '+e.message);}
+    const small=await this.evaluate(`(async(d,w)=>{const b=await createImageBitmap(new Blob([Uint8Array.from(atob(d),c=>c.charCodeAt(0))])),k=Math.min(1,w/b.width),c=new OffscreenCanvas(Math.round(b.width*k),Math.round(b.height*k)),g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(b,0,0,c.width,c.height);const a=new Uint8Array(await (await c.convertToBlob({type:'image/jpeg',quality:.75})).arrayBuffer());let s='';for(let i=0;i<a.length;i+=32768)s+=String.fromCharCode(...a.subarray(i,i+32768));return btoa(s)})(${JSON.stringify(data)},${Number(maxWidth)})`,{awaitPromise:true}).catch(()=>null);
+    return {jpeg:small?.value||data};
+  }
 }
 
 /** All pages of all agents. */

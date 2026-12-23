@@ -75,6 +75,7 @@ test('two agents have pages of their own; the page stays as it is between calls'
     await assert.rejects(l.look({app:'web three'}),e=>e.code==='NO_PAGE'&&/one, two|two, one/.test(e.message));
     await assert.rejects(l.look({app:'http://127.0.0.1:1/'}),e=>e.code==='PAGE_NOT_LOADED');
     const p=await l.look({app:'web one',picture:true});assert.equal(p.imageBlocks[0].mimeType,'image/jpeg');assert.ok(p.imageBlocks[0].data.length>2000);
+    const size=b=>{for(let i=2;i<b.length;){const m=b[i+1],n=b.readUInt16BE(i+2);if(m>=0xC0&&m<=0xC3)return [b.readUInt16BE(i+7),b.readUInt16BE(i+5)];i+=2+n;}};const [w,h]=size(Buffer.from(p.imageBlocks[0].data,'base64'));assert.equal(w,1200);assert.ok(h>500&&h<1000,'the whole page, only smaller: '+h);
   }finally{await l.end();}
 });
 test('limits of the owner hold for pages, and an agent never answers the permission question of an agent',{skip},async()=>{
