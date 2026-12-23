@@ -1,3 +1,9 @@
+# Runtime 1.7.0-rc.2 / personal connector 0.5.1 candidate: library updates from main
+
+- Merges `main` (21 October 2026): MCP SDK 1.30.0 to 1.32.1 and `markdown-it` 14.3.2 to 14.3.3, and the CI cache settings. The branch had started before these updates.
+- Contains the search fix for folders below a hidden folder, which was installed under the number 1.7.0-rc.1 on 22 December 2026.
+- `npm audit --omit=dev` on 23 December 2026 still lists 15 affected packages. The one critical entry, `cross-spawn`, concerns Windows. These are open.
+
 # Runtime 1.7.0-rc.1 / personal connector 0.5.0 candidate: fewer calls, shorter replies, no queue
 
 Measured on the owner's Mac before this change (last 4,000 calls in two days): 871 of 1,630 output reads and 495 of 1,163 launches came back with "still running", so the client had to ask again. Each reply was sent twice (text and structured content). Four slow calls blocked every other chat.
