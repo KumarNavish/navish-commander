@@ -25,7 +25,7 @@ test('the relay goes on when its database refuses, runs nothing twice, and reads
   try{
     for(let i=0;;i++){try{if((await fetch(origin+'/health',{signal:AbortSignal.timeout(1500)})).ok)break;}catch{}assert.ok(i<150,log);await delay(100);}
     agent=runChannelAgent({origin:'https://channel.example',token:agentToken,WebSocketImpl:Local,stopped:()=>stopping,log:v=>agentLog.push(v),
-      executeJob:(job,upload)=>executeJournaledJob({job,stateDir:root+'/journal',upload,call:async(name,args)=>{ran.push(args.callId??name);await delay(args.content==='slow'?28000:20);return toolResult({state:'completed',content:args.content??null});}})});
+      executeJob:(job,upload)=>executeJournaledJob({job,stateDir:root+'/journal',upload,call:async(name,args)=>{ran.push(args.callId??name);await delay(args.content==='slow'?28000:args.content==='left'?3000:20);return toolResult({state:'completed',content:args.content??null});}})});
     for(let i=0;!(await post('/status',{})).online;i++){assert.ok(i<100);await delay(50);}
     assert.equal((await action('before')).state,'completed');assert.equal((await post('/status',{})).storage,'ok');
 
@@ -57,7 +57,7 @@ test('the relay goes on when its database refuses, runs nothing twice, and reads
     const client=createChannelClient({origin:'https://channel.example',token:serverToken,catalog,fetchImpl:(u,i)=>fetch(u.replace('https://channel.example',origin),i)});
     const slow=client.invoke('commander_write_file',{device:'local',callId:'slow',path:'/x',content:'slow'}),busy=Array.from({length:40},(_,i)=>action('beside-'+i));
     assert.ok((await Promise.all(busy)).every(r=>r.state==='completed'));assert.equal((await slow).structuredContent.state,'completed');assert.equal(times('slow'),1);
-    const stop=new AbortController();setTimeout(()=>stop.abort(),300);const left=Date.now();assert.equal((await client.invoke('commander_write_file',{device:'local',callId:'left',path:'/x',content:'slow'},stop.signal)).structuredContent.state,'uncertain');assert.ok(Date.now()-left<3000,'a chat that stops does not keep the relay busy');
+    const stop=new AbortController();setTimeout(()=>stop.abort(),300);const left=Date.now();assert.equal((await client.invoke('commander_write_file',{device:'local',callId:'left',path:'/x',content:'left'},stop.signal)).structuredContent.state,'uncertain');assert.ok(Date.now()-left<3000,'a chat that stops does not keep the relay busy');
   }catch(e){console.error(log.replaceAll(serverToken,'[token]').replaceAll(agentToken,'[token]').slice(-3000),agentLog);throw e;}
   finally{stopping=true;for(const s of sockets)s.close();try{process.kill(-worker.pid,'SIGKILL');}catch{}await Promise.race([agent,delay(5000)]);fs.rmSync(root,{recursive:true,force:true});}
 });

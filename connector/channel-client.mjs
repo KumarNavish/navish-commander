@@ -38,7 +38,11 @@ export function createChannelClient({origin,token,catalog,legacyReceipt,standby,
       const id=sha(mutating?'mutation:'+args.callId:crypto.randomUUID());
       const now=Date.now(),job={id,name,args,mutating,fingerprint:sha(canonical({name,args})),createdAt:now,expiresAt:now+600000};
       // The relay answers after 25 seconds at the latest. Asking for the same job again only goes on waiting, as long as the computer is there.
-      try{for(const end=now+PATIENCE_MS;;){const r=await request('/invoke',job,signal);if(state(r)!=='queued'||r.structuredContent.online!==true||Date.now()>end)return r;}}
+      try{for(const end=now+PATIENCE_MS;;){const r=await request('/invoke',job,signal);if(state(r)!=='queued'||r.structuredContent.online!==true||Date.now()>end){
+          // The relay runs, but the computer has not come back to it yet: for up to a minute it is still at the other door.
+          if(standby&&r.structuredContent?.code==='MAC_AGENT_OFFLINE'){const other=await standby.invoke(name,args,signal,id);if(other.structuredContent?.code!=='MAC_AGENT_OFFLINE')return other;}
+          return r;
+        }}}
       catch(e){
         if(standby&&BROKEN.test(e.message)){const r=await standby.invoke(name,args,signal,id);if(r.structuredContent?.code!=='MAC_AGENT_OFFLINE')return r;}
         return uncertain(id,args.callId,'CHANNEL_RESPONSE_NOT_OBSERVED');

@@ -1,3 +1,7 @@
+# Runtime 1.10.0-rc.6 / personal connector 0.8.5 candidate
+
+- When the relay is back before the computer has noticed, calls still find the computer at the front door instead of hearing that it is offline.
+
 # Runtime 1.10.0-rc.5 / personal connector 0.8.4 candidate: made for chats in the cloud
 
 - **One call can wait 200 seconds** instead of 20 (Claude gives a tool call 240). Each call costs a cloud chat a turn of some seconds and all its context, so a job of three minutes now takes one call and not nine. Commands, batches and output have longer default waits. A reply that takes longer than 15 seconds comes as an event stream with a sign of life every ten seconds, because hosts give up on a silent request.

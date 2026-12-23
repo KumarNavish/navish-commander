@@ -61,6 +61,10 @@ test('without Cloudflare the calls of cloud chats go through the front door, and
   assert.ok(!got.find(r=>r.id===job.id).response.isError);assert.deepEqual(got.find(r=>r.id===job.id).response.content,viaFront.content,'the same reply over both ways');
 });
 
+test('the relay is back before the computer: the call still finds it at the other door',async()=>{
+  const offline=toolResult({state:'blocked',code:'MAC_AGENT_OFFLINE',dispatched:false},true),make=second=>createChannelClient({origin:'https://channel.example',token:'t'.repeat(64),catalog,standby:{invoke:async()=>second},fetchImpl:async()=>Response.json(offline)}).invoke('commander_ping',{});
+  assert.equal((await make(toolResult({state:'completed'}))).structuredContent.state,'completed');assert.equal((await make(offline)).structuredContent.code,'MAC_AGENT_OFFLINE');
+});
 test('a reply that only got lost never sends the call a second way',async()=>{
   let second=0;const c=createChannelClient({origin:'https://channel.example',token:'t'.repeat(64),catalog,standby:{invoke:async()=>{second++;return toolResult({state:'completed'});}},fetchImpl:async()=>{throw Error('timeout');}});
   assert.equal((await c.invoke('commander_write_file',{callId:'x',content:'1'})).structuredContent.code,'CHANNEL_RESPONSE_NOT_OBSERVED');assert.equal(second,0);
