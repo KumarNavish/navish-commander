@@ -7,17 +7,14 @@ import {writeJson,readJson,ensureDir} from './util.mjs';
 
 // Workers yield to the owner's own programs. How far they slow down on a busy computer is the owner's setting, not ours.
 try{if(os.getPriority()<5)os.setPriority(5);}catch{/* a limit of the host */}
-/** The job comes as one line on standard input, so that this process can start before its job is known. Without a job it ends with its parent. */
-async function job(){
-  let text='';process.stdin.setEncoding('utf8');
-  for await(const part of process.stdin){text+=part;const end=text.indexOf('\n');if(end>=0)return JSON.parse(text.slice(0,end));}
-  process.exit(0);
-}
-const {dir,cwd,noInput=false,exec,env={}}=await job();
+// Tells a parent that still listens: "." look again, "r" ready for another command. Nothing depends on it: the state is in the files.
+const tell=mark=>{try{fs.writeSync(1,mark);}catch{/* nobody listens any more */}};
+let signalCurrent=null;
+for(const name of ['SIGTERM','SIGINT'])process.on(name,()=>signalCurrent?signalCurrent(name):process.exit(0));
+/** Looks after one command until it ended. Then this process may take another one. */
+const supervise=({dir,cwd,noInput=false,exec,env={}})=>new Promise(resolve=>{
 const [execBin,...execArgs]=exec??[];
 if(!path.isAbsolute(dir||'')||!path.isAbsolute(cwd||'')||!execBin)throw Error('invalid supervisor arguments');
-// Tells a parent that still listens to look again. Nothing depends on it: the state is in the files.
-const tell=()=>{try{fs.writeSync(1,'.');}catch{/* nobody listens any more */}};
 const metaFile=path.join(dir,'meta.json'),outputFile=path.join(dir,'output.log');
 const controlDir=ensureDir(path.join(dir,'control')),processing=ensureDir(path.join(dir,'processing')),ackDir=ensureDir(path.join(dir,'acks'));
 const output=fs.openSync(outputFile,'a',0o600);
@@ -34,14 +31,14 @@ child.stdout.on('data',append);child.stderr.on('data',append);
 child.stdin?.on('error',()=>{}); // A finished worker can close input before a queued control.
 child.once('spawn',()=>{
   Object.assign(meta,{pid:child.pid,state:'running',inputReady:!noInput,...(noInput?{}:{inputReadyAt:new Date().toISOString()})});
-  writeJson(metaFile,meta,0o600,{flush:false});tell();
+  writeJson(metaFile,meta,0o600,{flush:false});tell('.');
 });
 child.once('error',error=>{spawnError=error.code||'SPAWN_FAILED';});
 function signal(sig){
   if(!child.pid||terminal)return;
   try{process.kill(-child.pid,sig);}catch(e){if(e.code!=='ESRCH')throw e;}
 }
-process.on('SIGTERM',()=>signal('SIGTERM'));process.on('SIGINT',()=>signal('SIGINT'));
+signalCurrent=signal;
 
 let controlPending=false;
 async function controls(){
@@ -107,7 +104,7 @@ function finalize(code,sig){
   try{fs.closeSync(output);}catch{}
   const exitCode=spawnError?127:code??-(os.constants.signals[sig]||1);
   writeJson(metaFile,{...meta,pid:child.pid??null,state:exitCode===0?'completed':'failed',exitCode,
-    finishedAt:new Date().toISOString(),...(spawnError?{launchError:spawnError}:{})},0o600,{flush:false});tell();
+    finishedAt:new Date().toISOString(),...(spawnError?{launchError:spawnError}:{})},0o600,{flush:false});
 }
 
 // If a detached grandchild inherits stdout/stderr, 'close' may never fire even
@@ -119,11 +116,23 @@ child.once('exit',(code,sig)=>{
     try{child.stdout?.destroy();}catch{}
     try{child.stderr?.destroy();}catch{}
     try{child.stdin?.destroy();}catch{}
-    finalize(exitCodeFromExit,exitSigFromExit);
+    finalize(exitCodeFromExit,exitSigFromExit);tell('.');
     process.exit(0);
   },2000);
   exitGraceTimer.unref();
 });
 child.once('close',(code,sig)=>{
-  finalize(code,sig);
+  finalize(code,sig);signalCurrent=null;tell('r');resolve();
 });
+});
+// Commands come as lines on standard input. This process starts before its first command is known, and may do one after the other while its parent
+// lives. When the parent ends, a command that is running goes on, and then this process ends too.
+let text='',parent=true,wake=null;const jobs=[];
+process.stdin.setEncoding('utf8');
+process.stdin.on('data',part=>{text+=part;let end;while((end=text.indexOf('\n'))>=0){jobs.push(JSON.parse(text.slice(0,end)));text=text.slice(end+1);}wake?.();});
+for(const name of ['end','error'])process.stdin.on(name,()=>{parent=false;wake?.();});
+for(;;){
+  while(!jobs.length&&parent)await new Promise(ok=>{wake=ok;});
+  if(!jobs.length)process.exit(0);
+  await supervise(jobs.shift());
+}

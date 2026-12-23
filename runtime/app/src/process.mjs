@@ -214,27 +214,27 @@ const listeners=new Map();
 const pause=(id,ms)=>new Promise(resolve=>{const set=listeners.get(id)??new Set(),done=()=>{clearTimeout(timer);set.delete(done);if(!set.size)listeners.delete(id);resolve();},timer=setTimeout(done,ms);listeners.set(id,set);set.add(done);});
 const news=id=>{for(const f of [...listeners.get(id)??[]])f();};
 /**
- * Every command has a supervisor of its own, a small process that outlives this one. Starting it takes some 45 ms, so while commands keep coming
- * one is held ready, for 30 seconds at most. A supervisor without a command ends by itself when this process ends.
+ * Every running command has a supervisor of its own, a small process that outlives this one. Starting one takes some 45 ms, so a supervisor whose
+ * command has ended stays for the next one: three at most, for 30 seconds. Without a command it ends by itself when this process ends.
  */
-const SUPERVISOR=path.join(path.dirname(fileURLToPath(import.meta.url)),'pipe-session-helper.mjs'),READY_MS=30000;
-let ready=null;
-function newSupervisor(node){
-  const child=spawn(node.executable,[SUPERVISOR],{detached:true,stdio:['pipe','pipe','ignore'],env:{...PLAIN_ENV,...process.env}});
-  child.started=new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.started.catch(()=>{});
-  child.stdin.on('error',()=>{});child.stdout.on('error',()=>{});child.unref();child.stdin.unref?.();child.stdout.unref?.();
-  child.once('exit',()=>{if(ready?.child===child){clearTimeout(ready.timer);ready=null;}});return child;
+const SUPERVISOR=path.join(path.dirname(fileURLToPath(import.meta.url)),'pipe-session-helper.mjs'),IDLE_MAX=3,IDLE_MS=30000;
+const idle=[];
+const stillThere=c=>c.exitCode===null&&c.signalCode===null;
+function rest(child){
+  const entry={child,timer:null},leave=()=>{const k=idle.indexOf(entry);if(k>=0)idle.splice(k,1);clearTimeout(entry.timer);};
+  if(idle.length>=IDLE_MAX||!stillThere(child)||++child.done>=500){child.stdin.end();return;}
+  entry.timer=setTimeout(()=>{leave();child.stdin.end();},IDLE_MS);entry.timer.unref();idle.push(entry);
 }
 function takeSupervisor(node){
-  const child=ready?.child;if(ready){clearTimeout(ready.timer);ready=null;}
-  return child&&child.exitCode===null&&child.signalCode===null?child:newSupervisor(node);
-}
-function holdReady(node){
-  if(ready)return;const child=newSupervisor(node),timer=setTimeout(()=>{if(ready?.child===child)ready=null;child.kill();},READY_MS);timer.unref();ready={child,timer};
+  while(idle.length){const {child,timer}=idle.pop();clearTimeout(timer);if(stillThere(child))return child;}
+  const child=spawn(node.executable,[SUPERVISOR],{detached:true,stdio:['pipe','pipe','ignore'],env:{...PLAIN_ENV,...process.env}});child.done=0;
+  child.started=new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.started.catch(()=>{});
+  child.stdin.on('error',()=>{});child.stdout.on('error',()=>{});child.unref();child.stdin.unref?.();child.stdout.unref?.();
+  child.stdout.on('data',marks=>{news(child.session);if(marks.includes('r'))rest(child);});return child;
 }
 async function giveJob(child,job,sessionId){
-  await child.started;if(child.exitCode!==null||child.signalCode!==null)throw Object.assign(Error('the supervisor ended early'),{code:'SUPERVISOR_ENDED'});
-  child.stdout.on('data',()=>news(sessionId));
+  await child.started;if(!stillThere(child))throw Object.assign(Error('the supervisor ended early'),{code:'SUPERVISOR_ENDED'});
+  child.session=sessionId;
   await new Promise((resolve,reject)=>child.stdin.write(JSON.stringify(job)+'\n',e=>e?reject(Object.assign(e,{jobSent:true})):resolve()));
 }
 export async function startProcessTool(args,P,settled){
@@ -309,7 +309,6 @@ export async function startProcessTool(args,P,settled){
     }
   }
   if(claimed)noteSessionActivity(P,sessionId);
-  if(supervisor)setTimeout(()=>holdReady(node),20).unref();
   let latest=null;
   const metaDeadline=Date.now()+3000;
   let metaPoll=2;
