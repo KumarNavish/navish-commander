@@ -182,7 +182,7 @@ class Run{
   }
   async see({all=false}={}){
     const t=await this.h.ask('tree',{pid:this.pid,window:this.window,...(all?{visible:false,limit:8000,budgetMs:Math.min(4000,this.left())}:{budgetMs:2500})});
-    this.seq=t.seq;this.windows=t.windows;this.cut=t.truncated;const items=digest(t);if(!all)this.items=items;
+    this.seq=t.seq;this.windows=t.windows;this.cut=t.truncated;const items=digest(t);if(!all){this.items=items;this.seen=Date.now();}
     // Chrome and Electron build their readable page only when somebody asks. The first look has to give them that moment.
     if(t.waking&&!this.woke){const page=items.find(i=>i.kind==='page');if((!page||!items.some(i=>i.scope.includes(page)))&&(this.waited??=Date.now())+3000>Date.now()&&this.left()){await sleep(120);return this.see({all});}this.woke=true;}
     return items;
@@ -201,6 +201,8 @@ class Run{
   async find(target,{verb='click',within,timeout=5000,optional=false}={}){
     // Text that is being waited for will appear by itself; searching out of sight and in the picture is slow and comes later.
     const start=Date.now(),end=start+Math.min(timeout,this.left()),patience=this.drawn&&!within?0:verb==='wait'?2500:verb==='read'?600:250;let looked=false,found=[],picture=start+patience,t=parseTarget(target);
+    // Field after field of one form needs one look only: the helper compares each element with this look before it acts, and refuses if it changed.
+    if(verb==='set'&&this.filling&&!t.ref&&start-this.seen<3000){found=match(this.items,t,{verb,within});if(found.length===1&&found[0].kind==='field'&&!found[0].off)return found[0];}
     for(let round=0;;round++){
       found=match(await this.see(),t,{verb,within});
       if(!found.length&&await this.surprise())continue;
@@ -312,7 +314,7 @@ class Run{
     if((key==='space'||key===' '||key==='return'||key==='enter')&&!mods.length&&/Button|Link|Menu/.test(f.role??''))await this.guard(f.name??'','button',s);
   }
   /** One step. If the element changed between looking and acting, nothing was done yet: look again. */
-  async step(s){for(let k=0;;k++)try{return await this.once(s);}catch(e){if(e.code!=='STALE_REF'||k>=8||this.left()<200)throw e;await this.change(40);}}
+  async step(s){for(let k=0;;k++)try{const r=await this.once(s);this.filling=s.do==='set';return r;}catch(e){this.filling=false;if(e.code!=='STALE_REF'||k>=8||this.left()<200)throw e;await this.change(40);}}
   async once(s){
     const o={within:s.in,timeout:s.timeout_ms??5000,optional:s.optional};
     if(s.do==='open'){
@@ -422,7 +424,7 @@ export async function perform(plan,P,{deadline=Infinity,note,from=0,failed=0,sto
           if(s.do==='wait')await run.giveBack();                             // Waiting needs nobody's screen.
           const r=await run.step(s);if(!before.length&&s.do==='open')before=run.items;if(s.do==='read')run.reads.push(r??'');
           done.push(`${n+1} ${r===null?'skipped, not there':'ok'} ${short(s)}${r&&r!=='background'?': '+r:''}${run.answered?.length?` (answered the dialog ${run.answered.join(', ')})`:''} ${Date.now()-t}ms`);run.answered=null;
-          if(s.do!=='wait'&&s.do!=='read'&&r!==null){const fast=s.do==='set'&&steps[n+1]?.do==='set';await run.change(n===steps.length-1?(note?80:450):fast?50:160);}
+          if(s.do!=='wait'&&s.do!=='read'&&r!==null){const next=steps[n+1];if(s.do==='set'&&next?.do==='set')continue;await run.change(n===steps.length-1?(note?80:450):160);}
         }catch(e){if(!e.code)throw e;error=e;at=n;break;}
       }
       step=error&&at>=0?short(steps[at]):undefined;
