@@ -209,6 +209,34 @@ async function fileRequest(st,req,timeout=5000){
   throw new Error('session control timeout');
 }
 
+/** Wait, or go on at once when the supervisor of this session has news. */
+const listeners=new Map();
+const pause=(id,ms)=>new Promise(resolve=>{const set=listeners.get(id)??new Set(),done=()=>{clearTimeout(timer);set.delete(done);if(!set.size)listeners.delete(id);resolve();},timer=setTimeout(done,ms);listeners.set(id,set);set.add(done);});
+const news=id=>{for(const f of [...listeners.get(id)??[]])f();};
+/**
+ * Every command has a supervisor of its own, a small process that outlives this one. Starting it takes some 45 ms, so while commands keep coming
+ * one is held ready, for 30 seconds at most. A supervisor without a command ends by itself when this process ends.
+ */
+const SUPERVISOR=path.join(path.dirname(fileURLToPath(import.meta.url)),'pipe-session-helper.mjs'),READY_MS=30000;
+let ready=null;
+function newSupervisor(node){
+  const child=spawn(node.executable,[SUPERVISOR],{detached:true,stdio:['pipe','pipe','ignore'],env:{...PLAIN_ENV,...process.env}});
+  child.started=new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.started.catch(()=>{});
+  child.stdin.on('error',()=>{});child.stdout.on('error',()=>{});child.unref();child.stdin.unref?.();child.stdout.unref?.();
+  child.once('exit',()=>{if(ready?.child===child){clearTimeout(ready.timer);ready=null;}});return child;
+}
+function takeSupervisor(node){
+  const child=ready?.child;if(ready){clearTimeout(ready.timer);ready=null;}
+  return child&&child.exitCode===null&&child.signalCode===null?child:newSupervisor(node);
+}
+function holdReady(node){
+  if(ready)return;const child=newSupervisor(node),timer=setTimeout(()=>{if(ready?.child===child)ready=null;child.kill();},READY_MS);timer.unref();ready={child,timer};
+}
+async function giveJob(child,job,sessionId){
+  await child.started;if(child.exitCode!==null||child.signalCode!==null)throw Object.assign(Error('the supervisor ended early'),{code:'SUPERVISOR_ENDED'});
+  child.stdout.on('data',()=>news(sessionId));
+  await new Promise((resolve,reject)=>child.stdin.write(JSON.stringify(job)+'\n',e=>e?reject(Object.assign(e,{jobSent:true})):resolve()));
+}
 export async function startProcessTool(args,P,settled){
   const sessionId=args.sessionId??randomId('session'),dir=sessionDir(P,sessionId);
   const command=String(args.command??'');if(!command)throw launchError('PROCESS_COMMAND_REQUIRED',sessionId);
@@ -245,27 +273,20 @@ export async function startProcessTool(args,P,settled){
     writeJson(claimFile,{version:1,sessionId,specHash,owner:processOwner(),claimedAt:new Date().toISOString()},0o600,{flush:false});
     return true;
   });
-  // Other calls go on meanwhile. Both claims, that of the call and that of the session, are on the disk before the command starts.
+  // The supervisor starts while the claims are being stored. It gets its command only after both, that of the call and that of the session, are on the disk.
+  const supervisor=claimed&&transport==='pipe'?takeSupervisor(node):null;
   try{await Promise.all([settled,claimed&&flushToDisk(claimFile,dir,path.dirname(dir))]);}
-  catch(e){if(claimed)fs.rmSync(dir,{recursive:true,force:true});throw definiteError('CLAIM_NOT_STORED',sessionId,`the claim could not be stored (${e.code??e.message}); no process was started`);}
+  catch(e){supervisor?.kill();if(claimed)fs.rmSync(dir,{recursive:true,force:true});throw definiteError('CLAIM_NOT_STORED',sessionId,`the claim could not be stored (${e.code??e.message}); no process was started`);}
   if(claimed){
     if(transport==='pipe'){
-      const helper=path.join(path.dirname(fileURLToPath(import.meta.url)),'pipe-session-helper.mjs');
-      const helperArgs=Array.isArray(args._directExec)&&args._directExec.length
-        ?[helper,dir,cwd,'--exec',...args._directExec]
-        :[helper,dir,cwd,...(auto?['--no-input']:[]),shell,'-lc',command];
-      await new Promise((resolve,reject)=>{
-        const child=spawn(node.executable,helperArgs,{detached:true,stdio:'ignore',env:{...PLAIN_ENV,...process.env,...env}});
-        let spawned=false;
-        child.once('spawn',()=>{spawned=true;child.unref();resolve();});
-        child.once('error',error=>{
-          if(spawned)return;
-          // No process exists after a failed spawn. Releasing the claim lets a
-          // corrected launch reuse the same session identity.
-          withStateTransaction(P,()=>{if(!fs.existsSync(path.join(dir,'meta.json')))fs.rmSync(dir,{recursive:true,force:true});});
-          reject(definiteError('PROCESS_LAUNCH_FAILED',sessionId,error.code||error.message));
-        });
-      });
+      const exec=Array.isArray(args._directExec)&&args._directExec.length?args._directExec:[shell,'-lc',command];
+      try{await giveJob(supervisor,{dir,cwd,noInput:auto&&!args._directExec?.length,exec,env},sessionId);}
+      catch(error){
+        // No process exists after a failed start. Releasing the claim lets a corrected launch reuse the same session identity.
+        if(error.jobSent)throw launchError('PROCESS_LAUNCH_OUTCOME_UNCERTAIN',sessionId,true);
+        withStateTransaction(P,()=>{if(!fs.existsSync(path.join(dir,'meta.json')))fs.rmSync(dir,{recursive:true,force:true});});
+        throw definiteError('PROCESS_LAUNCH_FAILED',sessionId,error.code||error.message);
+      }
     }else{
     const helper=path.join(path.dirname(fileURLToPath(import.meta.url)),'session-helper.py');
     // The helper uses only the standard library; skip unrelated site startup hooks.
@@ -288,13 +309,14 @@ export async function startProcessTool(args,P,settled){
     }
   }
   if(claimed)noteSessionActivity(P,sessionId);
+  if(supervisor)setTimeout(()=>holdReady(node),20).unref();
   let latest=null;
   const metaDeadline=Date.now()+3000;
   let metaPoll=2;
   while(Date.now()<metaDeadline){
     latest=meta(P,sessionId);
     if(latest)break;
-    await sleep(Math.min(metaPoll,Math.max(1,metaDeadline-Date.now())));
+    await pause(sessionId,Math.min(metaPoll,Math.max(1,metaDeadline-Date.now())));
     if(metaPoll<20)metaPoll=Math.min(20,metaPoll*2);
   }
   if(!latest)throw launchError('PROCESS_LAUNCH_OUTCOME_UNCERTAIN',sessionId,true);
@@ -303,7 +325,7 @@ export async function startProcessTool(args,P,settled){
   while(Date.now()<deadline){
     latest=sessionState(meta(P,sessionId)||latest,P);
     if(latest.state!=='running')break;
-    await sleep(Math.min(waitPoll,Math.max(1,deadline-Date.now())));
+    await pause(sessionId,Math.min(waitPoll,Math.max(1,deadline-Date.now())));
     if(waitPoll<25)waitPoll=Math.min(25,waitPoll*2);
   }
   latest=sessionState(meta(P,sessionId)||latest,P);
@@ -349,7 +371,7 @@ export async function readProcessOutputWithWait(args,P){
       }
       return pattern?{...result,matched}:result;
     }
-    await sleep(Math.min(pollMs,Math.max(1,deadline-Date.now())));
+    await pause(result.sessionId,Math.min(pollMs,Math.max(1,deadline-Date.now())));
     if(pollMs<50)pollMs=Math.min(50,pollMs*2);
   }
 }

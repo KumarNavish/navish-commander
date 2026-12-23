@@ -5,21 +5,25 @@ import {spawn} from 'node:child_process';
 import os from 'node:os';
 import {writeJson,readJson,ensureDir} from './util.mjs';
 
-const argv=process.argv.slice(2),noInput=argv[2]==='--no-input';
-if(noInput)argv.splice(2,1);
-const [dir,cwd,modeOrShell,...rest]=argv;
-const directExec=modeOrShell==='--exec';
-const execBin=directExec?rest[0]:modeOrShell;
-const execArgs=directExec?rest.slice(1):rest;
-if(!path.isAbsolute(dir||'')||!path.isAbsolute(cwd||'')||!execBin||(!directExec&&(execArgs.length!==2||execArgs[0]!=='-lc')))throw Error('invalid supervisor arguments');
+// Workers yield to the owner's own programs. How far they slow down on a busy computer is the owner's setting, not ours.
+try{if(os.getPriority()<5)os.setPriority(5);}catch{/* a limit of the host */}
+/** The job comes as one line on standard input, so that this process can start before its job is known. Without a job it ends with its parent. */
+async function job(){
+  let text='';process.stdin.setEncoding('utf8');
+  for await(const part of process.stdin){text+=part;const end=text.indexOf('\n');if(end>=0)return JSON.parse(text.slice(0,end));}
+  process.exit(0);
+}
+const {dir,cwd,noInput=false,exec,env={}}=await job();
+const [execBin,...execArgs]=exec??[];
+if(!path.isAbsolute(dir||'')||!path.isAbsolute(cwd||'')||!execBin)throw Error('invalid supervisor arguments');
+// Tells a parent that still listens to look again. Nothing depends on it: the state is in the files.
+const tell=()=>{try{fs.writeSync(1,'.');}catch{/* nobody listens any more */}};
 const metaFile=path.join(dir,'meta.json'),outputFile=path.join(dir,'output.log');
 const controlDir=ensureDir(path.join(dir,'control')),processing=ensureDir(path.join(dir,'processing')),ackDir=ensureDir(path.join(dir,'acks'));
 const output=fs.openSync(outputFile,'a',0o600);
 const meta={sessionId:path.basename(dir),helperPid:process.pid,state:'launching',startedAt:new Date().toISOString(),
   command:[execBin,...execArgs],cwd,outputFile,controlDir,ackDir,transport:'pipe-file-control',inputReady:false,...(noInput?{acceptsInput:false}:{})};
-// Workers yield to the owner's own programs. How far they slow down on a busy computer is the owner's setting, not ours.
-try{if(os.getPriority()<5)os.setPriority(5);}catch{/* a limit of the host */}
-const child=spawn(execBin,execArgs,{cwd,env:process.env,detached:true,stdio:[noInput?'ignore':'pipe','pipe','pipe']});
+const child=spawn(execBin,execArgs,{cwd,env:{...process.env,...env},detached:true,stdio:[noInput?'ignore':'pipe','pipe','pipe']});
 let terminal=false,controlBusy=false,spawnError,watcher=null,exitGraceTimer=null,childExited=false;
 let exitCodeFromExit=null,exitSigFromExit=null;
 function append(bytes){
@@ -30,7 +34,7 @@ child.stdout.on('data',append);child.stderr.on('data',append);
 child.stdin?.on('error',()=>{}); // A finished worker can close input before a queued control.
 child.once('spawn',()=>{
   Object.assign(meta,{pid:child.pid,state:'running',inputReady:!noInput,...(noInput?{}:{inputReadyAt:new Date().toISOString()})});
-  writeJson(metaFile,meta,0o600,{flush:false});
+  writeJson(metaFile,meta,0o600,{flush:false});tell();
 });
 child.once('error',error=>{spawnError=error.code||'SPAWN_FAILED';});
 function signal(sig){
@@ -103,7 +107,7 @@ function finalize(code,sig){
   try{fs.closeSync(output);}catch{}
   const exitCode=spawnError?127:code??-(os.constants.signals[sig]||1);
   writeJson(metaFile,{...meta,pid:child.pid??null,state:exitCode===0?'completed':'failed',exitCode,
-    finishedAt:new Date().toISOString(),...(spawnError?{launchError:spawnError}:{})},0o600,{flush:false});
+    finishedAt:new Date().toISOString(),...(spawnError?{launchError:spawnError}:{})},0o600,{flush:false});tell();
 }
 
 // If a detached grandchild inherits stdout/stderr, 'close' may never fire even
