@@ -16,7 +16,13 @@ test('main is followed: a new commit is installed once, a failed one is left alo
   check();assert.deepEqual(log(),['1.0.0']);check();check();assert.deepEqual(log(),['1.0.0'],'the same version is not installed again');
   const two=version('1.1.0');check();assert.deepEqual(log(),['1.0.0','1.1.0']);assert.equal(state().installed,two);assert.equal(state().version,'1.1.0');assert.equal(fs.readFileSync(root+'/npm','utf8').trim(),'npm','libraries only when they changed');
   const bad=version('1.2.0',{works:false});assert.equal(check().status,1);check();assert.deepEqual(log(),['1.0.0','1.1.0','1.2.0'],'a failed version is tried once');assert.equal(state().failed,bad);assert.equal(state().installed,two);assert.equal(git(repo,'rev-parse','HEAD'),two,'the checkout goes back too');
+  assert.equal(state().again,null,'a version that does not work is not tried again');
   const four=version('1.3.0');check();assert.equal(state().installed,four);assert.equal(state().failed,undefined);
+  // What may be over later is tried again after some time, and not for ever.
+  const flaky=text=>{fs.writeFileSync(origin+'/connector/update-agent.mjs',text);git(origin,'add','-A');git(origin,'commit','-qm','flaky');return git(origin,'rev-parse','HEAD');},due=()=>fs.writeFileSync(base+'/auto-update.json',JSON.stringify({...state(),again:state().again&&Date.now()-1}));
+  const busy=flaky(`import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(root+'/tried')},'x');console.error('the disk is busy');process.exit(1);`),tried=()=>fs.readFileSync(root+'/tried','utf8').length;
+  assert.equal(check().status,1);assert.equal(state().failed,busy);assert.match(state().why,/disk is busy/);assert.ok(state().again>Date.now()+9*60000);check();assert.equal(tried(),1,'not before its time');
+  for(let i=2;i<=6;i++){due();check();assert.equal(tried(),i);}due();check();assert.equal(tried(),6,'after some tries it is over');assert.equal(state().installed,four);
   fs.writeFileSync(repo+'/package.json','{"mine":1}');version('1.4.0');assert.equal(check().status,1);assert.match(state().why,/changes of its own/);assert.equal(fs.readFileSync(repo+'/package.json','utf8'),'{"mine":1}');
   git(repo,'checkout','-q','--','package.json');check('--now');assert.equal(state().version,'1.4.0');
   // A version from an open pull request is installed by hand; main is still behind it and must not take its place.

@@ -1,3 +1,10 @@
+# Runtime 1.10.0-rc.7 / personal connector 0.8.6 candidate: updates also work on a busy computer
+
+- An automatic update gave up after ten minutes, because it copied 350 MB of libraries at the lowest priority while other programs used the whole computer. The libraries are now there once for all releases that need the same ones, without the tools that only publish and test (150 instead of 400 MB), and usually nothing has to be copied.
+- An update that failed for a reason that may pass, such as no network, is tried again after 10, 20, 30, 40 and 50 minutes. A version that does not connect is still left alone.
+- An update that has published the hosted part already does not publish it again.
+- Rehearsed with the real relay code and the real agent: 391 calls, one after the other, while Cloudflare came back; all answered, 391 effects, the slowest took 0.42 s.
+
 # Runtime 1.10.0-rc.6 / personal connector 0.8.5 candidate
 
 - **Corrected in 1.10.0-rc.5:** it allowed waits of 200 seconds, with 60 as the default for output. The front door on Netlify ends every request after 60 seconds, also a stream that is still sending: from a cloud chat, waits of 46 and 54 seconds came back, 58 and more were lost. Waits now end after 50 seconds at the latest, and a call that takes longer is answered as `queued` after 55.

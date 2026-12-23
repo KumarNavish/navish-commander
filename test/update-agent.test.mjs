@@ -62,6 +62,9 @@ test('an update takes over only after the new connector has connected',async t=>
   assert.equal(s.result.state,'updated',JSON.stringify(s.result));assert.ok(s.alive);
   assert.equal(s.config.server,s.started.release+'/src/server.mjs');assert.equal(s.config.agentToken,'keep-me');
   assert.equal(fs.realpathSync(s.base+'/current'),fs.realpathSync(s.started.release));
+  // The libraries are there once, without the tools that only publish and test.
+  const libs=fs.realpathSync(s.started.release+'/node_modules');assert.ok(fs.lstatSync(s.started.release+'/node_modules').isSymbolicLink());assert.ok(libs.startsWith(fs.realpathSync(s.base+'/libraries')));
+  assert.ok(fs.existsSync(libs+'/@modelcontextprotocol/sdk/package.json'));assert.ok(!fs.existsSync(libs+'/wrangler'));assert.ok(!fs.existsSync(libs+'/@cloudflare'));
   assert.match(s.plist,/<string>Interactive<\/string>/);assert.doesNotMatch(s.plist,/not\/there|LowPriorityIO|<key>Nice/);
 });
 test('an update that does not connect goes back to the previous connector by itself',async t=>{

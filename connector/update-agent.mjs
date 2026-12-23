@@ -52,11 +52,27 @@ export function writeExtension(root,dir=path.join(home,'Library/Application Supp
   if(!fs.existsSync(dir)||!fs.existsSync(path.join(root,'manifest.json')))return false;
   for(const n of ['src','runtime','skills','docs','README.md','manifest.json','package.json','package-lock.json','plugin.json'])if(fs.existsSync(path.join(root,n)))fs.cpSync(path.join(root,n),path.join(dir,n),{recursive:true});return true;
 }
+/**
+ * The libraries of the installed version, once for all releases that need the same ones. Copying everything for every release took more
+ * than ten minutes on a busy computer, and most of it were tools that only publish and test.
+ */
+export function libraries(root,dir=path.join(base,'libraries')){
+  const all=Object.entries(JSON.parse(fs.readFileSync(path.join(root,'package-lock.json'))).packages).filter(([k,v])=>k&&!v.dev),needed=all.map(([k,v])=>k+'@'+v.version).sort();
+  const store=path.join(dir,crypto.createHash('sha256').update(JSON.stringify([needed,process.platform,process.arch])).digest('hex').slice(0,16),'node_modules');
+  if(!fs.existsSync(store)){
+    const temp=path.dirname(store)+'.new-'+process.pid;
+    // A package brings what lies inside it. A package for another system is in the list, but not on this disk.
+    for(const [k] of all)if(!k.includes('/node_modules/')&&fs.existsSync(path.join(root,k))){fs.mkdirSync(path.dirname(path.join(temp,k)),{recursive:true,mode:0o700});fs.cpSync(fs.realpathSync(path.join(root,k)),path.join(temp,k),{recursive:true,mode:fs.constants.COPYFILE_FICLONE});}
+    fs.rmSync(path.dirname(store),{recursive:true,force:true});fs.renameSync(temp,path.dirname(store));
+  }
+  for(const name of Object.keys(JSON.parse(fs.readFileSync(path.join(root,'package.json'))).dependencies))if(!fs.existsSync(path.join(store,name,'package.json')))throw Error('A library is missing: '+name);
+  return store;
+}
 const UPDATES='io.navish.commander.updates';
 /** Looks for a new version every five minutes. An update that runs inside this job does not restart it. */
 export function installUpdates({node=process.execPath,PATH}){
   const file=path.join(agents,UPDATES+'.plist'),domain='gui/'+process.getuid(),log=path.join(base,'auto-update.log');
-  const text=`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${UPDATES}</string><key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(path.join(base,'current/connector/auto-update.mjs'))}</string></array><key>StartInterval</key><integer>300</integer><key>ProcessType</key><string>Background</string><key>LowPriorityIO</key><true/><key>Nice</key><integer>10</integer><key>EnvironmentVariables</key><dict>${strings({HOME:home,PATH})}</dict><key>StandardOutPath</key><string>${xml(log)}</string><key>StandardErrorPath</key><string>${xml(log)}</string></dict></plist>`;
+  const text=`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${UPDATES}</string><key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(path.join(base,'current/connector/auto-update.mjs'))}</string></array><key>StartInterval</key><integer>300</integer><key>ProcessType</key><string>Standard</string><key>Nice</key><integer>10</integer><key>EnvironmentVariables</key><dict>${strings({HOME:home,PATH})}</dict><key>StandardOutPath</key><string>${xml(log)}</string><key>StandardErrorPath</key><string>${xml(log)}</string></dict></plist>`;
   const same=fs.existsSync(file)&&fs.readFileSync(file,'utf8')===text,on=sh('launchctl',['print',domain+'/'+UPDATES]).status===0;if(same&&on)return;
   fs.writeFileSync(file,text,{mode:0o600});if(process.env.NAVISH_UPDATER)return;sh('launchctl',['bootout',domain+'/'+UPDATES]);sh('launchctl',['bootstrap',domain,file]);
 }
@@ -116,7 +132,8 @@ async function main(){
   const sourceSha256=h.digest('hex'),release=path.join(base,'releases',sourceSha256.slice(0,16));
   if(!fs.existsSync(release)){
     const temp=release+'.new-'+process.pid;fs.mkdirSync(temp,{recursive:true,mode:0o700});
-    for(const n of [...sources,'node_modules']){fs.mkdirSync(path.dirname(path.join(temp,n)),{recursive:true});fs.cpSync(fs.realpathSync(path.join(root,n)),path.join(temp,n),{recursive:true,mode:fs.constants.COPYFILE_FICLONE});}
+    for(const n of sources){fs.mkdirSync(path.dirname(path.join(temp,n)),{recursive:true});fs.cpSync(fs.realpathSync(path.join(root,n)),path.join(temp,n),{recursive:true,mode:fs.constants.COPYFILE_FICLONE});}
+    fs.symlinkSync(libraries(root),path.join(temp,'node_modules'));
     fs.renameSync(temp,release);
   }
   // Start the new server once against throwaway state before touching anything that works.
