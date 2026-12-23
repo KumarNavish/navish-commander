@@ -1,3 +1,11 @@
+# Runtime 1.10.0-rc.2 / personal connector 0.8.1 candidate
+
+- A picture of a hidden page could take 15 seconds or fail: the browser often does not answer the first request after a change. The request is repeated after a quarter of a second and the first answer counts.
+- A search pattern from an agent runs apart and for one second at most. Before, a pattern such as `(a+)+$` could stop Commander for everybody.
+- Without ripgrep, a search with a folder pattern such as `src/**/*.mjs` found nothing. Both scanners now read patterns in the same way.
+- After a publishing, a quiet connection to the relay starts again by itself, so that both sides know what is new.
+- Libraries with known vulnerabilities are updated, among them zod 4; `npm audit` reports none for the runtime.
+
 # Runtime 1.10.0-rc.1 / personal connector 0.8.0 candidate: websites from the inside, updates by themselves, no password
 
 - **Websites.** `app` can be an address. The steps run inside the page, in ego lite, the default browser for agents: some milliseconds per step instead of some hundred, in the background, with the sign-ins of the owner. Before, a website had to go through a visible Chrome window and macOS. See [computer use](COMPUTER_USE.md).
@@ -5,8 +13,6 @@
 - `parallel` works on several records at once, each in a page of its own. `hover` is a new step.
 - **Every client follows by itself.** The computer checks the main branch on GitHub every five minutes and installs a new version at a moment when no call is running. Local clients go through `src/live.mjs`, which changes over between two calls in the middle of a session. Hosted clients get tools and instructions from the installed version, so a new tool needs no publishing.
 - **No installation password.** When a program wants to connect, a window on the owner's computer asks, with the same code as in the browser. After a no nobody can ask for ten minutes. Existing connections stay.
-- A search pattern from an agent runs apart and for one second at most. Before, a pattern such as `(a+)+$` could stop Commander for everybody.
-- Without ripgrep, a search with a folder pattern such as `src/**/*.mjs` found nothing. Both scanners now read patterns in the same way.
 - Corrected: the documentation said that pages in Chrome windows always work in the background. A window that was never visible gives no page content.
 
 # Runtime 1.9.0-rc.2 / personal connector 0.7.1 candidate: typing goes into the right window

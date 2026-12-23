@@ -125,7 +125,12 @@ export class Tab{
     for(let n=1;n<=(kind==='double'?2:1);n++){const c={button:kind==='right'?'right':'left',buttons:kind==='right'?2:1,clickCount:n};await at('mousePressed',x,y,c);await at('mouseReleased',x,y,{...c,buttons:0});}return {};
   }
   async file({ref,told,files}){const {objectId}=await this.evaluate(`__nc("element",${JSON.stringify({ref,told})})`,{returnByValue:false});this.acted=Date.now();await this.raw.cdp('DOM.setFileInputFiles',{files,objectId});return this.call('read',{ref});}
-  async shot({maxWidth=1200}){const m=(await this.evaluate('[innerWidth,innerHeight,devicePixelRatio]')).value,s=await this.raw.cdp('Page.captureScreenshot',{format:'jpeg',quality:70,clip:{x:0,y:0,width:m[0],height:m[1],scale:Math.min(1,maxWidth/m[0])/m[2]}});return {jpeg:s.data};}
+  async shot({maxWidth=1200}){
+    const m=(await this.evaluate('[innerWidth,innerHeight,devicePixelRatio]')).value,clip={x:0,y:0,width:m[0],height:m[1],scale:Math.min(1,maxWidth/m[0])/m[2]};
+    // On a hidden page the first picture after a change often never comes, and a second request brings it at once. A picture changes nothing, so
+    // the question is asked again after a short while, and the first answer counts.
+    let done=false;const ask=async ms=>{if(ms)await sleep(ms);if(done)throw Error('not needed');const r=await this.raw.cdp('Page.captureScreenshot',{format:'jpeg',quality:70,clip},{timeout:6000});done=true;return r;};
+    try{return {jpeg:(await Promise.any([0,250,700,2000].map(ask))).data};}catch(e){throw fail('NO_PICTURE','the browser gave no picture: '+(e.errors?.at(-1)?.message??e.message));}}
 }
 
 /** All pages of all agents. */
@@ -190,7 +195,7 @@ export function serve({socket,browser,idleMs=600000,max=8}){
 /** Ego lite: a browser made for people and agents together, with the owner's sign-ins. All pages live in one space of their own, behind whatever the owner does. */
 export function ego({createTaskSpace,useTaskSpace,listTaskSpaces},name='Commander'){
   let task=null,known=new Set();
-  const wrap=page=>({page,cdp:(m,p={})=>page.cdp(m,p),events:async()=>await page.events()??[],dialog:(yes,text)=>yes?page.acceptDialog(text):page.dismissDialog(),close:()=>page.close()});
+  const wrap=page=>({page,cdp:(m,p={},o)=>page.cdp(m,p,o),events:async()=>await page.events()??[],dialog:(yes,text)=>yes?page.acceptDialog(text):page.dismissDialog(),close:()=>page.close()});
   const space=async()=>{
     // What a crashed process of ours left behind. The number in the name says whose it was; another version may still be at work.
     const dead=n=>{const pid=Number(new RegExp(`^${name} .* \\((\\d+)\\)$`).exec(String(n??''))?.[1]);if(!pid)return false;try{process.kill(pid,0);return false;}catch(e){return e.code==='ESRCH';}};

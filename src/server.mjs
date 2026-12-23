@@ -308,6 +308,7 @@ function slim(node,tool){
   const out={};
   for(const [key,value] of Object.entries(node)){
     if(key==='properties'){out[key]=Object.fromEntries(Object.entries(value).filter(([name])=>!OLD_NAMES.has(name+':'+tool)).map(([name,v])=>[name,slim(v,tool)]));continue;}
+    if((key==='maximum'||key==='minimum')&&Math.abs(value)===Number.MAX_SAFE_INTEGER||key==='propertyNames')continue;       // true of every integer and every record
     if(!HIDDEN.has(key))out[key]=slim(value,tool);
   }
   return out;
