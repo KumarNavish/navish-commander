@@ -114,9 +114,10 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,ma
     }catch(error){
       log(JSON.stringify({event:'channel-unavailable',code:error.message,retryInMs:backoff}));
     }
+    onState?.(false);                                          // at once: a slow job must not hold up the other way
     await Promise.allSettled(inflight.values());
     // Only a connection that lasted counts. One that ends right after its start must not come back every second all day.
-    if(since&&Date.now()-since>20000)backoff=1000;since=0;onState?.(false);
+    if(since&&Date.now()-since>20000)backoff=1000;since=0;
     if(!stopped()){
       // Bounded symmetric jitter (+/-15%) avoids synchronized reconnect storms.
       const waitMs=Math.round(backoff*(0.85+Math.random()*0.3));

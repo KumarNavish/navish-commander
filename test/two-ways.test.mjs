@@ -30,9 +30,9 @@ test('without Cloudflare the calls of cloud chats go through the front door, and
     fetchImpl:(u,i)=>{asked++;return fetch(u.replace(channel,local),{...i,headers:{...i.headers,'x-side':'channel'}});}});
   const front=createHandler({origin,secret,agentToken,store,catalog,queueOverride:{invoke:(...a)=>client().invoke(...a),receipt:id=>client().receipt(id)},approvals:{ask:q=>client().ask(q)}});
   // The real agent, whose addresses lead to this process.
-  fs.writeFileSync(root+'/net.mjs',`const f=globalThis.fetch,W=globalThis.WebSocket,l=${JSON.stringify(local)};globalThis.fetch=(u,i)=>f(String(u).replace(${JSON.stringify(origin)},l),i);globalThis.WebSocket=class extends W{constructor(u,p){super(u.replace('wss://channel.example',l.replace('http','ws')),p);}};`);
+  fs.writeFileSync(root+'/net.mjs',`const f=globalThis.fetch,W=globalThis.WebSocket,l=process.env.TEST_LOCAL;globalThis.fetch=(u,i)=>f(String(u).replace('https://front.example',l),i);globalThis.WebSocket=class extends W{constructor(u,p){super(u.replace('wss://channel.example',l.replace('http','ws')),p);}};`);
   fs.writeFileSync(root+'/agent.json',JSON.stringify({origin,channelOrigin:channel,agentToken,stateDir:root+'/journal',server:path.resolve('src/server.mjs')}));
-  const agent=spawn(process.execPath,['--import',pathToFileURL(root+'/net.mjs').href,path.resolve('connector/agent.mjs'),root+'/agent.json'],{stdio:['ignore','ignore','pipe'],env:{...process.env,NAVISH_CONFIG_DIR:root+'/c',NAVISH_STATE_DIR:root+'/s',NAVISH_DATA_DIR:root+'/d'}});
+  const agent=spawn(process.execPath,['--import',pathToFileURL(root+'/net.mjs').href,path.resolve('connector/agent.mjs'),root+'/agent.json'],{stdio:['ignore','ignore','pipe'],env:{...process.env,TEST_LOCAL:local,NAVISH_CONFIG_DIR:root+'/c',NAVISH_STATE_DIR:root+'/s',NAVISH_DATA_DIR:root+'/d'}});
   let log='';agent.stderr.on('data',b=>{log+=b;});
   t.after(async()=>{agent.kill('SIGTERM');await Promise.race([new Promise(r=>agent.once('close',r)),delay(6000)]);for(const s of sockets)s.terminate();server.closeAllConnections();server.close();fs.rmSync(root,{recursive:true,force:true});});
   const a=createAuth({origin,secret,agentToken,store}),c=a.register({redirect_uris:['https://claude.ai/api/mcp/auth_callback'],token_endpoint_auth_method:'none'}),verifier=crypto.randomBytes(40).toString('base64url');
