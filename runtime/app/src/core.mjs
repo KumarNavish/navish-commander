@@ -13,12 +13,13 @@ import { browserCommandTool,browserStatus } from './browser.mjs';
 import { EgoBridge,EgoError } from './ego-bridge.mjs';
 import { runBrowserJob,browserJobStatus } from './browser-jobs.mjs';
 import { listDevices,remoteCall,pairAdd,pairRemove } from './remote.mjs';
+import {look as computerLook,act as computerAct} from './computer.mjs';
 import { nowIso, randomId, writeJson, sleep } from './util.mjs';
 import { performance } from 'node:perf_hooks';
 import packageInfo from '../package.json' with { type:'json' };
 
 export const VERSION=packageInfo.version;
-export const TOOL_NAMES=['get_config','set_config_value','read_file','read_multiple_files','write_file','write_pdf','create_directory','list_directory','move_file','get_file_info','edit_block','start_search','get_more_search_results','stop_search','list_searches','find_text','start_process','read_process_output','interact_with_process','force_terminate','list_sessions','list_processes','kill_process','browser_agent','browser_agent_health','browser_command','get_usage_stats','get_recent_tool_calls','ping','agent_batch_start','agent_batch_status','agent_batch_collect','agent_batch_send','agent_batch_cancel','agent_batch_list','agent_job_status','agent_job_list','agent_job_cancel'];
+export const TOOL_NAMES=['get_config','set_config_value','read_file','read_multiple_files','write_file','write_pdf','create_directory','list_directory','move_file','get_file_info','edit_block','start_search','get_more_search_results','stop_search','list_searches','find_text','start_process','read_process_output','interact_with_process','force_terminate','list_sessions','list_processes','kill_process','browser_agent','browser_agent_health','browser_command','computer_look','computer_act','get_usage_stats','get_recent_tool_calls','ping','agent_batch_start','agent_batch_status','agent_batch_collect','agent_batch_send','agent_batch_cancel','agent_batch_list','agent_job_status','agent_job_list','agent_job_cancel'];
 const CONFIG_KEYS=['allowedDirectories','browserCommand','outputLimitBytes','blockedCommands','defaultShell'];
 function processPolicy(config){
   const node=prepareNodeRuntime(),python=prepareProcessRuntime();
@@ -84,6 +85,8 @@ async function executeLocal(tool,args,ctx){const {P,config}=ctx; switch(tool){
   case 'list_processes': return listProcessesTool();
   case 'kill_process': return killProcessTool(args);
   case 'browser_command': return browserCommandTool(args,config);
+  case 'computer_look': return computerLook(args,P);
+  case 'computer_act': return computerAct(args,P);
   case 'browser_agent_health': return {...await new EgoBridge().health(),nativeFallback:browserStatus(config),durableSessions:browserJobStatus(P,args)};
   case 'browser_agent': {
     if(args.workflow||args.steps)return runBrowserJob(args,P);
@@ -155,7 +158,7 @@ export async function callTool({target='local',tool,args={},callId=randomId('cal
 // These MCP observations have no caller-supplied intent ID or external effect.
 // They must see current state, not create/replay a durable mutation receipt.
 // Keep an explicit small allowlist: being absent from MUTATING is insufficient.
-const REPEATABLE_OBSERVATIONS=new Set(['get_config','read_multiple_files','list_directory','get_file_info','get_more_search_results','list_searches','list_sessions','list_processes','get_usage_stats','get_recent_tool_calls','ping','agent_batch_list','read_file','read_process_output','agent_batch_collect','agent_job_status','agent_job_list']);
+const REPEATABLE_OBSERVATIONS=new Set(['computer_look','get_config','read_multiple_files','list_directory','get_file_info','get_more_search_results','list_searches','list_sessions','list_processes','get_usage_stats','get_recent_tool_calls','ping','agent_batch_list','read_file','read_process_output','agent_batch_collect','agent_job_status','agent_job_list']);
 export async function observeLocalTool({tool,args={}},P=getPaths()){
   if(!REPEATABLE_OBSERVATIONS.has(tool))throw Object.assign(new Error('tool requires durable call admission'),{code:'OBSERVATION_TOOL_NOT_ALLOWED'});
   const startedAt=nowIso();

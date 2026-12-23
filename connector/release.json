@@ -1,5 +1,5 @@
 {
-  "version": "0.5.1",
-  "runtimeVersion": "1.7.0-rc.2",
+  "version": "0.6.0",
+  "runtimeVersion": "1.8.0-rc.1",
   "status": "evaluation-candidate"
 }

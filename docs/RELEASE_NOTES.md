@@ -1,3 +1,10 @@
+# Runtime 1.8.0-rc.1 / personal connector 0.6.0 candidate: computer use for every agent
+
+- `commander_computer_look` reads an app as text. `commander_computer_act` runs many steps in one call, waits by itself and returns what changed. Both work with any connected agent, mostly in the background and also for windows in other spaces. See [computer use](COMPUTER_USE.md) for the rules, the measurements and the limits.
+- One small task, one run each, same agent: 39.1 s with picture-and-click rounds, 8.2 s with one look and one call, 4.2 s as a saved flow.
+- A native helper is compiled on the Mac at installation and starts on demand. It has a menu bar sign with a Stop button.
+- During development, opening a drop-down list in a background app took the keyboard for half a second and caught three letters that the owner typed. Such steps now wait for a pause of the owner, and every opened list is closed after three seconds at the latest.
+
 # Runtime 1.7.0-rc.2 / personal connector 0.5.1 candidate: library updates from main
 
 - Merges `main` (21 October 2026): MCP SDK 1.30.0 to 1.32.1 and `markdown-it` 14.3.2 to 14.3.3, and the CI cache settings. The branch had started before these updates.

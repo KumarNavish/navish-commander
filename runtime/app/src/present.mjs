@@ -79,6 +79,7 @@ export function presentText(value){
     if(['uncertain','queued','running'].includes(value.state)&&value.connectorOperation?.operationId)failed.operationId=value.connectorOperation.operationId;
     return JSON.stringify(failed);
   }
+  if(r.computer===true&&typeof r.text==='string')return join(head(r.head??{}),r.text);
   if(typeof r.output==='string'&&(r.sessionId||r.pid)&&!Array.isArray(r.workers))return processText(value,r);
   if(Array.isArray(r.workers))return batchText(r);
   if(Array.isArray(r.entries)&&typeof r.root==='string')return treeText(r);

@@ -1,5 +1,5 @@
 {
-  "version": "1.7.0-rc.2",
+  "version": "1.8.0-rc.1",
   "tools": [
     {
       "name": "commander_devices",
@@ -1645,6 +1645,183 @@
           "allowedOrigins",
           "allowedMutations",
           "workflow"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "commander_computer_look",
+      "description": "Read an app on the screen as text: each button, field, row and text has a number and a name. Works for apps in the background. Without app: the open apps and saved flows. find shows only matching lines; picture adds a screenshot when looks matter.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "const": "local",
+            "default": "local"
+          },
+          "app": {
+            "type": "string"
+          },
+          "window": {
+            "type": "string",
+            "description": "Part of a window title."
+          },
+          "find": {
+            "type": "string"
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Also what is scrolled out of view."
+          },
+          "picture": {
+            "type": "boolean"
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 30000
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "commander_computer_act",
+      "description": "Operate Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. Prefer set (field, choice, checkbox) to click and type. The reply lists the steps and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. needs_approval means: ask the owner first. Works in the background; steps that need the real mouse or keyboard wait until the owner pauses. Passwords are left to the owner. save stores the steps as a flow for all agents ({{name}} marks a value); flow runs one.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "const": "local",
+            "default": "local"
+          },
+          "callId": {
+            "type": "string",
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
+          },
+          "app": {
+            "type": "string"
+          },
+          "window": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "do": {
+                  "type": "string",
+                  "enum": [
+                    "click",
+                    "set",
+                    "type",
+                    "key",
+                    "menu",
+                    "open",
+                    "wait",
+                    "read",
+                    "scroll",
+                    "double_click",
+                    "right_click",
+                    "drag"
+                  ]
+                },
+                "on": {
+                  "type": "string",
+                  "description": "Target by name (\"Save\", \"button Save\", \"field Email\") or number from a look (\"#12\"). key: \"cmd+s\". menu: \"File > Export > As PDF\". open: web address or file. wait: text to wait for."
+                },
+                "to": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "description": "set: the new text, choice or on/off. type: text to add. drag: the destination."
+                },
+                "in": {
+                  "type": "string",
+                  "description": "Row, dialog or page that contains the target."
+                },
+                "app": {
+                  "type": "string",
+                  "description": "open: the app to start or switch to."
+                },
+                "gone": {
+                  "type": "boolean",
+                  "description": "wait until it is gone."
+                },
+                "optional": {
+                  "type": "boolean",
+                  "description": "Go on if it is not there."
+                },
+                "approved": {
+                  "type": "boolean",
+                  "description": "Only after the owner said yes to exactly this step."
+                },
+                "timeout_ms": {
+                  "type": "integer",
+                  "minimum": 50,
+                  "maximum": 20000
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 60
+          },
+          "flow": {
+            "type": "string"
+          },
+          "vars": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          },
+          "save": {
+            "$ref": "#/properties/flow"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 500,
+            "maximum": 20000
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 30000
+          }
+        },
+        "required": [
+          "callId"
         ],
         "additionalProperties": false
       },

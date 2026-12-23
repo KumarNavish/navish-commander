@@ -54,6 +54,8 @@ async function changeOver(planFile){
     fs.writeFileSync(path.join(base,'installation.json'),JSON.stringify({installedAt:new Date().toISOString(),...plan.manifest,previousRelease:plan.previousRelease},null,2),{mode:0o600});
   }else if(old.plist){from=size();put(old.config,old.plist);if(!(await restart(domain)&&await connected(log,from,wait)))state='rolled-back-but-not-connected';}
   fs.writeFileSync(path.join(base,'last-update.json'),JSON.stringify({state,at:new Date().toISOString(),seconds:Math.round((Date.now()-t)/100)/10,release:plan.release,previousRelease:plan.previousRelease},null,2),{mode:0o600});
+  // The helper for computer use starts again on demand, from the new release.
+  if(ok&&plan.computer)sh('launchctl',['kill','SIGTERM',domain+'/'+plan.computer]);
   sh('launchctl',['bootout',domain+'/'+plan.job]);
 }
 async function main(){
@@ -81,12 +83,15 @@ async function main(){
   const current=sh('plutil',['-extract','EnvironmentVariables.PATH','raw','-o','-',plistPath]);
   const PATH=cleanPath(current.status===0?current.stdout.trim():process.env.PATH);
   let previousRelease=null;try{previousRelease=JSON.parse(fs.readFileSync(path.join(base,'installation.json'))).release;}catch{}
+  // Computer use needs Apple's compiler once. Without it everything else still works, so a failure here is told and does not stop the update.
+  let computer=null,computerProblem;
+  if(!process.env.NAVISH_CONNECTOR_LABEL)try{const m=await import('../runtime/app/src/computer.mjs'),c=await import('../runtime/app/src/config.mjs');m.installHelper(c.ensureBase(c.paths()),{host:path.join(base,'current/runtime/app/src/computer-host.mjs'),agents});computer=m.LABEL;}catch(e){computerProblem=e.message;}
   const job=label+'.update',planFile=path.join(base,'update-plan.json'),jobPlist=path.join(base,'update.plist');
-  fs.writeFileSync(planFile,JSON.stringify({job,release,previousRelease,configPath,stateDir:config.stateDir,plist:agentPlist({node:process.execPath,release,configPath,stateDir:config.stateDir,PATH}),
+  fs.writeFileSync(planFile,JSON.stringify({job,computer,release,previousRelease,configPath,stateDir:config.stateDir,plist:agentPlist({node:process.execPath,release,configPath,stateDir:config.stateDir,PATH}),
     manifest:{sourceSha256,connectorSourceSha256:connectorDigest(),release,configPath,agentPath:plistPath}}),{mode:0o600});
   fs.writeFileSync(jobPlist,`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${job}</string><key>ProgramArguments</key><array>${[process.execPath,path.join(release,'connector/update-agent.mjs'),'--change-over',planFile].map(v=>'<string>'+xml(v)+'</string>').join('')}</array><key>RunAtLoad</key><true/><key>EnvironmentVariables</key><dict>${strings({HOME:home,PATH})}</dict><key>StandardErrorPath</key><string>${xml(path.join(base,'update.log'))}</string></dict></plist>`,{mode:0o600});
   const domain='gui/'+process.getuid();sh('launchctl',['bootout',domain+'/'+job]);
   const r=sh('launchctl',['bootstrap',domain,jobPlist]);if(r.status!==0)throw Error('The update job did not start: '+r.stderr.trim());
-  console.log(JSON.stringify({started:true,release,previousRelease,result:path.join(base,'last-update.json')},null,2));
+  console.log(JSON.stringify({started:true,...(computerProblem?{computerUse:computerProblem}:{}),release,previousRelease,result:path.join(base,'last-update.json')},null,2));
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)||fs.realpathSync(process.argv[1]??'/')===fileURLToPath(import.meta.url))await main();

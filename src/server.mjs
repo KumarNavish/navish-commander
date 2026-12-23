@@ -30,7 +30,7 @@ const mutation = {device, callId:id.describe('New ID per action. Repeat one only
 const STRUCTURED=process.env.NAVISH_RESULT_FORMAT==='structured';
 delete process.env.NAVISH_RESULT_FORMAT; // meant for this process only, not for the commands it starts
 const server = new McpServer({name:'navish-commander', version:VERSION}, {
-  instructions:'Runs shell commands, file work, searches, browser steps and parallel batches on the owner\'s computer, for work the user authorized. commander_start_process waits for the command and returns its output, so most commands need one call; for longer ones call commander_process_output, which waits too. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect before anything else. Commands run with the account permissions of the owner; this is not a sandbox.'
+  instructions:'Runs shell commands, file work, searches, browser steps and parallel batches on the owner\'s computer, for work the user authorized. commander_start_process waits for the command and returns its output, so most commands need one call; for longer ones call commander_process_output, which waits too. To operate Mac apps and web pages in them, call commander_computer_act with all the steps you can foresee in one call. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect before anything else. Commands run with the account permissions of the owner; this is not a sandbox.'
 });
 
 function output(value) {
@@ -274,6 +274,22 @@ register('commander_browser_workflow','Use this for an authorized bounded Ego Li
     timeout_ms:z.number().int().min(1000).max(60000).default(30000),
     workflow:z.object({steps:z.array(step).min(1).max(16),final:condition,finalPage:z.string().regex(/^p[1-9][0-9]{0,2}$/).default('p1')}).strict()},
   false,args=>execute('browser_agent',args));
+
+const appStep=z.object({
+  do:z.enum(['click','set','type','key','menu','open','wait','read','scroll','double_click','right_click','drag']),
+  on:z.string().min(1).max(2000).optional().describe('Target by name ("Save", "button Save", "field Email") or number from a look ("#12"). key: "cmd+s". menu: "File > Export > As PDF". open: web address or file. wait: text to wait for.'),
+  to:z.union([z.string().max(20000),z.boolean(),z.number()]).optional().describe('set: the new text, choice or on/off. type: text to add. drag: the destination.'),
+  in:z.string().max(500).optional().describe('Row, dialog or page that contains the target.'),
+  app:z.string().max(200).optional().describe('open: the app to start or switch to.'),
+  gone:z.boolean().optional().describe('wait until it is gone.'),optional:z.boolean().optional().describe('Go on if it is not there.'),
+  approved:z.boolean().optional().describe('Only after the owner said yes to exactly this step.'),
+  timeout_ms:z.number().int().min(50).max(20000).optional()}).strict();
+register('commander_computer_look','Read an app on the screen as text: each button, field, row and text has a number and a name. Works for apps in the background. Without app: the open apps and saved flows. find shows only matching lines; picture adds a screenshot when looks matter.',
+  {device:z.literal('local').default('local'),app:z.string().min(1).max(200).optional(),window:z.string().max(500).optional().describe('Part of a window title.'),find:z.string().max(200).optional(),
+    all:z.boolean().optional().describe('Also what is scrolled out of view.'),picture:z.boolean().optional(),maxChars:z.number().int().min(200).max(30000).optional()},true,args=>execute('computer_look',args));
+register('commander_computer_act','Operate Mac apps: run many steps in one call. Send the whole sequence you can foresee, not one click at a time: each step finds its target by name, waits until it appears, acts and is checked. Prefer set (field, choice, checkbox) to click and type. The reply lists the steps and what changed, so a look afterwards is rarely needed. It stops at the first step that fails and shows the screen; go on from there. needs_approval means: ask the owner first. Works in the background; steps that need the real mouse or keyboard wait until the owner pauses. Passwords are left to the owner. save stores the steps as a flow for all agents ({{name}} marks a value); flow runs one.',
+  {...mutation,device:z.literal('local').default('local'),app:z.string().min(1).max(200).optional(),window:z.string().max(500).optional(),steps:z.array(appStep).min(1).max(60).optional(),
+    flow:id.optional(),vars:z.record(z.string(),z.union([z.string(),z.number(),z.boolean()])).optional(),save:id.optional(),timeout_ms:z.number().int().min(500).max(20000).optional(),maxChars:z.number().int().min(200).max(30000).optional()},false,args=>execute('computer_act',args));
 
 // Advertise what a model needs in order to call a tool. Limits and patterns are still enforced on every call; spelling
 // them out for each argument would only cost every conversation several thousand tokens.

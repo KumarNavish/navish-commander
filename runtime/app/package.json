@@ -1,6 +1,6 @@
 {
   "name": "navish-commander",
-  "version": "1.7.0-rc.2",
+  "version": "1.8.0-rc.1",
   "description": "Encrypted durable desktop execution with local browser workflows and parallel workers",
   "type": "module",
   "bin": {

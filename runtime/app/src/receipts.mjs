@@ -21,7 +21,7 @@ export function loadReceipt(callId,P=getPaths()){
 }
 function saveRaw(r,P){writeJson(receiptPath(P,r.callId),r,0o600);return r}
 export function saveReceipt(r,P=getPaths()){ensureBase(P);return withStateTransaction(P,()=>saveRaw(r,P))}
-const MUTATING=new Set(['edit_block','start_search','stop_search','set_config_value','browser_agent','write_file','write_pdf','create_directory','move_file','start_process','interact_with_process','force_terminate','kill_process','browser_command','pair_install','agent_batch_start','agent_batch_send','agent_batch_cancel','agentic_run','agentic_continue','agentic_cancel','agent_job_start','agent_job_cancel']);
+const MUTATING=new Set(['computer_act','edit_block','start_search','stop_search','set_config_value','browser_agent','write_file','write_pdf','create_directory','move_file','start_process','interact_with_process','force_terminate','kill_process','browser_command','pair_install','agent_batch_start','agent_batch_send','agent_batch_cancel','agentic_run','agentic_continue','agentic_cancel','agent_job_start','agent_job_cancel']);
 // An unvalidated caller-supplied label must not downgrade a browser plan to a read.
 export function isMutating(tool,args={}){return MUTATING.has(tool)}
 export function defaultResources(tool,args={}){
