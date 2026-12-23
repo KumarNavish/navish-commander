@@ -32,7 +32,7 @@ export class WebRun extends Run{
   }
   async stopped(){const r=await this.sign?.ask();if(r&&!r.ok)throw fail(r.code,r.error);}
   end(){this.sign?.close();}
-  allowed(write){const h=(()=>{try{return new URL(this.page.url).host.toLowerCase();}catch{return '';}})(),is=l=>l.some(x=>h===x||h.endsWith('.'+x)),r=this.rules;
+  allowed(write){const h=(()=>{try{return new URL(this.page.url).hostname.toLowerCase();}catch{return '';}})(),is=l=>l.some(x=>h===x||h.endsWith('.'+x)),r=this.rules;
     if(is(r.block)||r.words.some(w=>letters(this.page.url+' '+this.page.title).includes(w)))throw fail('APP_BLOCKED','the owner closed this page for agents');if(write&&is(r.look))throw fail('APP_LOOK_ONLY','this page is read only for agents, by the owner\'s setting');}
   async use(app,{write=true,fresh=false}={}){
     const p=pageOf(app);if(!p)throw fail('BAD_STEP',`"${app}" is a Mac app; use a call of its own for it`);

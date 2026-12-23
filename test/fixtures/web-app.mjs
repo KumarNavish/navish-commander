@@ -13,7 +13,7 @@ const PAGES={
 <p><label>Birthday <input type=date id=date></label> <label>Volume <input type=range id=range min=0 max=100 value=10></label> <label>Amount <input id=masked></label></p>
 <p><div id=divbtn class=opt style="display:inline-block">Div button</div> <button id=late disabled>Late button</button> <button id=confirm>Delete account</button> <button id=prompt>Rename</button></p>
 <div id=menuhost style="display:inline-block"><span tabindex=0>Products</span><div id=hovermenu class=pop hidden><a href="#x" id=hoverlink>Hidden offer</a></div></div>
-<x-card></x-card><iframe id=fr src="/frame" style="width:320px;height:90px" title="Inner"></iframe>
+<x-card></x-card><x-link><b>Slotted offer</b></x-link><iframe id=fr src="/frame" style="width:320px;height:90px" title="Inner"></iframe>
 <p><a href="/second" target=_blank>Open report</a> <a href="/file.csv">Download</a></p>
 <div draggable=true id=drag style="width:80px;background:#fc9">Parcel</div><div id=drop style="width:120px;height:40px;background:#9cf">Shelf</div>
 <div id=ctx style="width:160px;background:#eee;cursor:pointer">Right click me</div><canvas id=cv width=120 height=50 style="border:1px solid"></canvas>
@@ -27,7 +27,7 @@ $('#masked').addEventListener('input',e=>{const d=e.target.value.replace(/\\D/g,
 $('#divbtn').onclick=()=>log('div clicked');setTimeout(()=>{$('#late').disabled=false},600);$('#late').onclick=()=>log('late clicked');
 $('#confirm').onclick=()=>log(confirm('Delete everything?')?'deleted':'kept');$('#prompt').onclick=()=>log('renamed '+prompt('New name','old'));
 $('#menuhost').onmouseenter=()=>$('#hovermenu').hidden=false;$('#menuhost').onmouseleave=()=>$('#hovermenu').hidden=true;$('#hoverlink').onclick=()=>log('offer');
-customElements.define('x-card',class extends HTMLElement{connectedCallback(){const r=this.attachShadow({mode:'open'});r.innerHTML='<label>Shadow field <input id=s></label><button>Shadow button</button>';r.querySelector('button').onclick=()=>log('shadow '+r.querySelector('#s').value)}});
+customElements.define('x-link',class extends HTMLElement{connectedCallback(){const r=this.attachShadow({mode:'open'});r.innerHTML='<div><span><a href="#slot"><slot></slot></a></span></div>';r.querySelector('a').onclick=()=>log('slotted')}});customElements.define('x-card',class extends HTMLElement{connectedCallback(){const r=this.attachShadow({mode:'open'});r.innerHTML='<label>Shadow field <input id=s></label><button>Shadow button</button>';r.querySelector('button').onclick=()=>log('shadow '+r.querySelector('#s').value)}});
 $('#drag').ondragstart=e=>e.dataTransfer.setData('text','parcel');$('#drop').ondragover=e=>e.preventDefault();$('#drop').ondrop=e=>log('dropped '+e.dataTransfer.getData('text'));
 $('#ctx').oncontextmenu=e=>{e.preventDefault();log('context')};$('#cv').onclick=e=>log('canvas '+e.isTrusted);$('#far').onclick=()=>log('far clicked');
 for(const t of ['Buy milk','Call Anna','Pay rent']){const l=document.createElement('li');l.innerHTML='<input type=checkbox><label></label> <button aria-label="Remove">×</button>';l.querySelector('label').textContent=t;l.querySelector('button').onclick=()=>{l.remove();log('removed '+t)};$('#todo').append(l)}`),

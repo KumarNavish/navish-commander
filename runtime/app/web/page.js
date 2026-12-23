@@ -51,7 +51,12 @@ const roleOf=el=>{
 const HOT='a,button,input,select,textarea,summary,table,tr,dialog,iframe,canvas,img[alt]:not([alt=""]),h1,h2,h3,h4,h5,h6,[role],[onclick],[tabindex],[contenteditable],[aria-haspopup]';
 const off=el=>el.matches(':disabled')||el.getAttribute('aria-disabled')==='true'||!!el.closest('[inert]');
 const secret=el=>el.localName==='input'&&(el.type==='password'||/password|one-time-code/i.test(el.autocomplete??''));
-const shownText=el=>{if(!el.firstElementChild)return clean(el.textContent);const t=clean(el.innerText);return t;};
+// Web components draw their content through slots. These three follow the page as it is drawn and not as it is written.
+const up=n=>n.assignedSlot??n.parentElement??(n.getRootNode() instanceof ShadowRoot?n.getRootNode().host:null);
+const inside_=el=>{if(el.shadowRoot)return [...el.shadowRoot.childNodes];if(el.localName==='slot'){const a=el.assignedNodes({flatten:true});if(a.length)return a;}return el.childNodes;};
+const flat=(n,out=[])=>{if(n.nodeType===3)out.push(n.data);else if(n.nodeType===1&&!SKIP.has(n.localName)&&n.localName!=='svg'){const d=getComputedStyle(n).display;if(d!=='none'){const block=!/^(inline|contents)$/.test(d);if(block)out.push(' ');for(const c of inside_(n))flat(c,out);if(block)out.push(' ');}}return out;};
+const drawn=el=>el.checkVisibility()||getComputedStyle(el).display==='contents';
+const shownText=el=>{if(!el.firstElementChild&&!el.shadowRoot)return clean(el.textContent);const t=el.shadowRoot||el.querySelector('slot')?'':clean(el.innerText);return t||clean(flat(el).join(''));};
 const nameOf=(el,role)=>{
   const by=el.getAttribute('aria-labelledby');if(by){const t=clean(by.split(/\s+/).map(i=>el.getRootNode().getElementById?.(i)?.textContent??'').join(' '));if(t)return t;}
   const a=clean(el.getAttribute('aria-label'));if(a)return a;
@@ -78,7 +83,6 @@ const checked=el=>el.localName==='input'?(el.indeterminate?'2':el.checked?'1':'0
 const face=el=>{if(el.localName==='input'&&/^(checkbox|radio|file)$/.test(el.type)){const r=el.getBoundingClientRect();if(!el.checkVisibility({opacityProperty:true,visibilityProperty:true})||r.width<3||r.height<3){const l=[...el.labels??[]].find(l=>l.checkVisibility()&&l.getBoundingClientRect().width>2);if(l)return l;}}return el;};
 const box=el=>{const f=face(el),l=f.getClientRects();return l.length>1&&getComputedStyle(f).display==='inline'?l[0]:f.getBoundingClientRect();};
 const deepest=(root,x,y)=>{let h=root.elementFromPoint(x,y);while(h?.shadowRoot){const k=h.shadowRoot.elementFromPoint(x,y);if(!k||k===h)break;h=k;}return h;};
-const up=n=>n.parentElement??(n.getRootNode() instanceof ShadowRoot?n.getRootNode().host:null);
 const holds=(a,b)=>{for(let n=b;n;n=up(n))if(n===a)return true;return false;};
 /** Is there something in front of it? Then a person could not press it now. Returns what is in the way. */
 const cover=(el,points=[[.5,.5]])=>{
@@ -93,7 +97,7 @@ const agentPage=['claude.ai','claude.com','chatgpt.com','openai.com','anthropic.
 // ---------------------------------------------------------------- the tree
 /** The texts of a row, as the look saw them and as the check before a click sees them again. */
 const textsIn=(el,out=[])=>{let s='';const flush=()=>{const t=clean(s);s='';if(t)out.push(cap(t,200));};
-  for(const c of el.childNodes){if(c.nodeType===3)s+=c.data;else if(c.nodeType===1&&!SKIP.has(c.localName)){const r=roleOf(c);if(r&&ACTIVE.has(r)||c.localName==='svg'){flush();continue;}if(!c.firstElementChild&&/^(b|i|em|strong|span|small|a|code|mark|sub|sup|u|s|time|abbr)$/.test(c.localName)&&c.checkVisibility()){s+=c.textContent;continue;}flush();if(c.checkVisibility())textsIn(c,out);}}
+  for(const c of inside_(el)){if(c.nodeType===3)s+=c.data;else if(c.nodeType===1&&!SKIP.has(c.localName)){const r=roleOf(c);if(r&&ACTIVE.has(r)||c.localName==='svg'){flush();continue;}if(!c.firstElementChild&&/^(b|i|em|strong|span|small|a|code|mark|sub|sup|u|s|time|abbr)$/.test(c.localName)&&c.checkVisibility()){s+=c.textContent;continue;}flush();if(drawn(c))textsIn(c,out);}}
   flush();return out;};
 const near=el=>{const own=clean(el.textContent).length;let n=up(el);for(let k=0;n&&k<4;k++,n=up(n)){if(n===document.body)return null;const t=n.textContent;if(t.length>2500)return null;if(clean(t).length>own+1)return n;}return null;};
 const tree=({limit=6000,budget=1500}={})=>{
@@ -102,7 +106,7 @@ const tree=({limit=6000,budget=1500}={})=>{
   const document_=(doc,parent,dx,dy,view)=>{
     if(!doc.body)return;watch(doc);
     // Elements that lead to something usable. Everything else is only text.
-    const lead=new Set(),mark=root=>{for(const e of root.querySelectorAll(HOT))for(let n=e;n&&!lead.has(n);n=up(n))lead.add(n);};mark(doc);
+    const lead=new Set(),up_=e=>{for(let n=e;n&&!lead.has(n);n=up(n))lead.add(n);},mark=root=>{for(const e of root.querySelectorAll('*')){if(e.shadowRoot){up_(e);watch(e.shadowRoot);mark(e.shadowRoot);}else if(root!==doc&&e.localName==='slot'||e.matches(HOT))up_(e);}};mark(doc);
     const win=doc.defaultView;
     const at=(r)=>({x:r.x+dx,y:r.y+dy,width:r.width,height:r.height});
     const outside=(r,c)=>r.x+r.width<=c[0]||r.y+r.height<=c[1]||r.x>=c[2]||r.y>=c[3];
@@ -110,10 +114,10 @@ const tree=({limit=6000,budget=1500}={})=>{
       if(nodes.length>=limit||performance.now()-t0>budget){cut=true;return;}
       const tag=el.localName;if(SKIP.has(tag))return;
       const role=roleOf(el);
-      if(!el.checkVisibility()){if(tag==='input'&&role&&face(el)!==el)control(el,role,p,o);return;}
+      if(!drawn(el)){if(tag==='input'&&role&&face(el)!==el)control(el,role,p,o);return;}
       const cs=win.getComputedStyle(el),r=el.getBoundingClientRect(),hidden=cs.visibility!=='visible',dim=o.dim||cs.opacity==='0';
       let clip=o.clip;if(cs.position==='fixed')clip=[0,0,win.innerWidth,win.innerHeight];
-      if(hidden){if(tag==='input'&&role&&face(el)!==el)control(el,role,p,o);else for(const c of el.children)visit(c,p,{...o,dim,clip,hand:cs.cursor==='pointer'});return;}
+      if(hidden){if(tag==='input'&&role&&face(el)!==el)control(el,role,p,o);else for(const c of inside_(el))if(c.nodeType===1)visit(c,p,{...o,dim,clip,hand:cs.cursor==='pointer'});return;}
       if(tag==='iframe'||tag==='frame'){frame(el,p,r,clip,o);return;}
       if(tag==='svg'){const n=clean(el.getAttribute('aria-label')||el.querySelector(':scope > title')?.textContent);if(n&&!o.inside&&r.width>2)put(p,'AXImage',number(el),at(r),{n,o:outside(r,clip)});return;}
       if(role&&ACTIVE.has(role)){control(el,role,p,{...o,clip,dim,cs,r});return;}
@@ -135,7 +139,7 @@ const tree=({limit=6000,budget=1500}={})=>{
     const isModal=(el,doc)=>{if(el.getAttribute('aria-modal')==='true'||el.getAttribute('role')==='alertdialog')return true;try{if(el.matches(':modal'))return true;}catch{/* old */}
       const w=win.innerWidth,h=win.innerHeight,r=el.getBoundingClientRect();return [[4,4],[w-5,4],[4,h-5],[w-5,h-5]].filter(([x,y])=>!(x>=r.x&&x<=r.right&&y>=r.y&&y<=r.bottom)).every(([x,y])=>{for(let n=deepest(doc,x,y);n&&n!==doc.body&&n!==doc.documentElement;n=up(n)){const c=win.getComputedStyle(n);if(c.position==='fixed'||c.position==='absolute'){const b=n.getBoundingClientRect();if(b.width>=w*.9&&b.height>=h*.9&&(holds(n,el)||n.compareDocumentPosition(el)&6))return true;}}return false;});};
     const control=(el,role,p,o)=>{
-      const f=face(el),r=f===el&&o.r?o.r:box(el);if(r.width<1||r.height<1){for(const c of el.children)visit(c,p,o);return;}
+      const f=face(el),r=f===el&&o.r?o.r:box(el);if(r.width<1||r.height<1){for(const c of inside_(el))if(c.nodeType===1)visit(c,p,o);return;}
       const i=number(el),n=cap(nameOf(el,role),300),out=outside(r,o.clip),field=FIELDS.has(role)||role==='AXPopUpButton'&&/^(input|textarea)$/.test(el.localName),r0=field&&el.localName!=='select'?'AXTextField':role;
       if(o.dim&&f===el&&!field&&cover(el))return;
       const more={o:out,off:off(el),fo:doc.activeElement===el};
@@ -163,8 +167,7 @@ const tree=({limit=6000,budget=1500}={})=>{
       let fields=0;for(const x of l)if(FIELDS.has(roleOf(x))||x.localName==='select')fields++;if(fields>(/^(li|article)$/.test(c.localName)?2:0)||c.querySelector('table,form'))return false;
       const t=textsIn(c).join(' ');if(t.length<2)return false;for(const x of l)if(x.labels&&[...x.labels].some(y=>clean(y.textContent)===t))return false;return true;};
     const children=(el,p,o,cs)=>{
-      let s='',k=0,first=null,last=null;const list=el.shadowRoot?[...el.shadowRoot.childNodes]:el.localName==='slot'&&el.assignedNodes().length?el.assignedNodes({flatten:true}):el.localName==='details'&&!el.open?[...el.children].filter(c=>c.localName==='summary').slice(0,1):el.childNodes;
-      if(el.shadowRoot){watch(el.shadowRoot);mark(el.shadowRoot);}
+      let s='',k=0,first=null,last=null;const list=el.localName==='details'&&!el.open?[...el.children].filter(c=>c.localName==='summary').slice(0,1):inside_(el);
       const flush=()=>{const t=clean(s);s='';if(!t||!first)return;const g=doc.createRange();try{g.setStartBefore(first);g.setEndAfter(last);}catch{first=null;return;}const r=g.getBoundingClientRect();first=null;
         if(o.inside||o.dim||r.width<2||r.height<2)return;put(p,'AXStaticText',numberRun(el,k++),at(r),{v:cap(t,1500),o:outside(r,o.clip)});};
       const count={};for(const c of list)if(c.nodeType===1){const g=sig(c);count[g]=(count[g]??0)+1;}
