@@ -6,7 +6,9 @@ import {sha} from '../connector/auth.mjs';import {canonical,toolResult} from '..
 const catalog=JSON.parse(fs.readFileSync(new URL('../connector/catalog.json',import.meta.url)));
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),delay=ms=>new Promise(r=>setTimeout(r,ms));
 
-test('the relay goes on when its database refuses, runs nothing twice, and reads few rows',{timeout:120000},async()=>{
+// Commander runs from Node 22.16; wrangler, which imitates Cloudflare here and publishes the relay, wants 22.19.
+const [major,minor]=process.versions.node.split('.').map(Number),skip=major>22||minor>=19?false:'wrangler needs Node 22.19';
+test('the relay goes on when its database refuses, runs nothing twice, and reads few rows',{timeout:120000,skip},async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'navish-refuse-')),config=JSON.parse(fs.readFileSync(path.join(repo,'connector/channel/wrangler.jsonc')));
   fs.mkdirSync(root+'/journal');fs.writeFileSync(root+'/wrangler.json',JSON.stringify({...config,main:path.join(repo,'test/fixtures/refusing-relay.mjs')}));
   const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));const port=listener.address().port;await new Promise(r=>listener.close(r));

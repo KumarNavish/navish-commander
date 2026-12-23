@@ -197,7 +197,9 @@ test('channel agent advertises configurable maxInflight (>4) and executes concur
   }finally{shutdown.abort();await agent;}
 });
 
-test('real SQLite Durable Object and outbound agent reconcile duplicates, reconnect, failed workers and restart', {timeout:120000}, async(t)=>{
+// Commander runs from Node 22.16; wrangler, which imitates Cloudflare here and publishes the relay, wants 22.19.
+const [major,minor]=process.versions.node.split('.').map(Number),skip=major>22||minor>=19?false:'wrangler needs Node 22.19';
+test('real SQLite Durable Object and outbound agent reconcile duplicates, reconnect, failed workers and restart', {timeout:120000,skip}, async(t)=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'navish-channel-'));
   fs.mkdirSync(root+'/journal');
   const listener=net.createServer();await new Promise(r=>listener.listen(0,'127.0.0.1',r));
