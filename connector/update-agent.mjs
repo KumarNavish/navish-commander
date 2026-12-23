@@ -126,7 +126,7 @@ async function main(){
   fs.rmSync(probeDir,{recursive:true,force:true});
   if(!/"serverInfo"/.test(probe.stdout))throw Error('The new server does not start: '+String(probe.stderr).slice(-500));
   // A relay that is broken accepts no connector, neither the old nor the new one. Only its new code can repair it, so that goes first.
-  const hosted=config.channelOrigin&&await relayState(config.channelOrigin)==='broken'?(await import('./auto-update.mjs')).publishHosted(root):undefined;
+  const hosted=config.channelOrigin&&await relayState(config.channelOrigin)==='broken'?(await import('./auto-update.mjs')).publishHosted(root,configPath):undefined;
   const current=sh('plutil',['-extract','EnvironmentVariables.PATH','raw','-o','-',plistPath]);
   const PATH=cleanPath(current.status===0?current.stdout.trim():process.env.PATH);
   let previousRelease=null;try{previousRelease=JSON.parse(fs.readFileSync(path.join(base,'installation.json'))).release;}catch{}

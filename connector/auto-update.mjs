@@ -36,8 +36,8 @@ async function main(){
   }finally{fs.rmSync(lock,{recursive:true,force:true});}
 }
 /** Publishes the hosted code of a checkout. It never opens a sign-in by itself. */
-export function publishHosted(root){
-  const r=run(process.execPath,[path.join(root,'connector/publish.mjs')],{cwd:root,timeout:420000});
+export function publishHosted(root,configPath){
+  const r=run(process.execPath,[path.join(root,'connector/publish.mjs'),...(configPath?[configPath]:[])],{cwd:root,timeout:420000});
   return r.status===0?'published':r.status===3?'needs navish-publish: the Cloudflare sign-in has expired':'failed: '+String(r.stderr).slice(-300);
 }
 /** The hosted code changes rarely. It goes out only when it differs from what is online. A relay that is broken gets it as well. */
