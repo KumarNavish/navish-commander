@@ -45,7 +45,7 @@ export function riskyKey(key,mods,f,bundle){
   if(key==='return'||key==='enter'){
     if(mods.includes('shift')&&text)return null;
     if(SEEK.test(f?.name??'')||f?.sub==='AXSearchField')return null;
-    if(role==='AXTextArea')return web||isChat(bundle)?'sends the text in many programs. For a new line use type with "\\n"; to send, name the button':null;
+    if(role==='AXTextArea'||web&&!text&&!/Button|Link|CheckBox|MenuItem/.test(role))return web||isChat(bundle)?'sends the text in many programs. For a new line use type with "\\n"; to send, name the button':null;
     return !text&&isChat(bundle)?'sends the text in this program':null;
   }
   if(/^(delete|backspace|forwarddelete)$/.test(key))return text||!role?null:'deletes what is selected';

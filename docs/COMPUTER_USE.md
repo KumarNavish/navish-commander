@@ -28,33 +28,49 @@ A usual agent looks at a picture, does one action, and looks again. Each round c
 | `menu` | `File > Export > As PDF` |
 | `open` | An app, a file or a web address |
 | `wait` | Until a text appears, or with `gone` until it disappears |
-| `read`, `scroll` | The full text of one element; bring something into view |
+| `read`, `scroll` | The full text of one element; `"on": "table"` gives every row, also those out of view, and a long table goes to a file; bring something into view |
 
-If two things fit a name equally well, the call stops and lists them. It never guesses. If a step fails, the reply shows the screen at that moment, and the agent goes on from there.
+If two things fit a name equally well, the call stops and lists them. It never guesses. If a step fails, the reply shows the screen at that moment, and the agent goes on from there. A number from a look is written with `#`, such as `#12`.
 
-## What is yours stays yours
+## Lists and long work
 
-These rules are in the native helper (`runtime/app/native/hands.swift`). An agent cannot switch them off in a call.
+```json
+{"app": "Practice", "each": "~/people.csv", "dialogs": {"new version": "Later"}, "steps": [
+  {"do": "set", "on": "Name", "to": "{{name}}"},
+  {"do": "click", "on": "Save"},
+  {"do": "wait", "on": "Profile saved"},
+  {"do": "read", "on": "field Name"}]}
+```
+
+`each` runs the steps once for every record: a list in the call, or a CSV, TSV or JSON file whose first line names the values. Missing values show before the first record. `on_fail: "next"` goes on after a failure, and stops if most records fail. `dialogs` answers a dialog that may appear at any time. What `read` finds comes back as one table.
+
+A process of its own does the work, so it goes on when the agent's program ends. If it takes longer than one call can wait, the state is `running`; call again with `run`. `stop: true` ends it before the next record.
+
+Before each record a journal says on the disk that it begins, and afterwards how it ended. If the process dies, the record in progress is reported as uncertain, with the step it had reached. `resume: true` goes on with the next record. No record is ever done twice by itself.
+
+## Access
+
+Agents have full access: every app, web page and field on this Mac, with no questions. They bring their own rules with them. Two things stay closed:
+
+- **The remote desktop of Die Mobiliar (Citrix).** It shows other people's data. `"allow": ["com.citrix"]` opens it.
+- **Buttons that answer an AI agent's own permission question,** in Claude, ChatGPT, Codex, T3 Code, Antigravity and their web pages. Everything else in these programs is open. The rule reads the name of the button; it does not cover answers by keyboard or in a terminal.
+
+These rules protect the work, not the access:
 
 - **Your keyboard and mouse.** Nearly everything works in the background, also behind a full-screen app. Opening a drop-down list, real clicks and real keys need a moment of the real input. They wait until you have not touched keyboard or mouse for about a second, and stop with `USER_ACTIVE` if you go on. Then your app comes back to the front.
 - **Your app stays in front.** Many apps jump to the front by themselves when they show a dialog. If that follows a background step, your app gets the front back at once. If you clicked, or used the command key, it stays as you chose.
-- **Clicks go to the right window or nowhere.** Before a real click, the helper checks that the window under this point belongs to the app.
+- **The right element or nothing.** A list can sort itself anew between looking and clicking, and its rows are used again for other content. Right before each action the helper reads the element, and the row around it, once more. If it shows something else, nothing is pressed and the engine looks again. A real click also needs the window of the right app under it.
 - **An open list never stays open.** After three seconds it is closed.
-- **Passwords.** Password fields are never read or filled.
-- **Blocked apps.** Keychain and password managers, system security prompts, Citrix, Windows App, TeamViewer, and everything with "Mobiliar" or "Casepath" in an app name, window title or web address are neither read nor operated.
-- **Read-only apps.** System Settings, Terminal, VPN and security software, and the Claude, ChatGPT, Codex, T3 Code and Antigravity apps can be read but not operated, so that no agent can approve its own request.
-- **Stop.** While an agent works, a "● Commander" sign is in the menu bar. It has *Stop* and *No computer use for one hour*.
-- **One agent for each app at a time.** A second agent gets `APP_BUSY`.
+- **Stop.** While an agent works, a "● Commander" sign is in the menu bar. *Stop* holds for two minutes, *No computer use for one hour* for an hour. Only your own hand can lift it.
+- **One agent for each app at a time.** A second agent waits and then gets `APP_BUSY`. Agents in different apps work at the same time.
 
-Buttons that send, publish, delete, pay, sign or give a right stop with `needs_approval` (rule in `computer.mjs`). The agent must ask you and repeat the step with `approved: true`. This depends on the agent being honest: Commander cannot see your answer. A saved flow never keeps an approval.
-
-To change the lists, create `~/.config/navish-commander/computer.json`. The entries are beginnings of bundle identifiers:
+If you want less access, create `~/.config/navish-commander/computer.json`:
 
 ```json
-{"allow": ["com.apple.Terminal"], "block": ["com.apple.mail"], "lookOnly": [], "blockWords": ["salary"]}
+{"ask": "chat", "hideSecrets": true, "block": ["com.apple.mail"], "lookOnly": ["com.apple.systempreferences"], "blockWords": ["salary"]}
 ```
 
-`allow` removes an app from the read-only list. It cannot unblock a blocked app.
+`ask` makes buttons that send, publish, delete, pay, sign or give a right stop with `needs_approval`, and Return in a chat; the agent has to ask you and repeat the step with `approved: true`. This depends on the agent being honest. `hideSecrets` keeps password and code fields closed. `blockWords` hides rows, tabs, pages and windows with such a word, and then there are no pictures of that window.
 
 ## Parts
 
@@ -64,7 +80,9 @@ Windows in other spaces are reached with a call that Apple does not document (`_
 
 ## Measured
 
-On 23 December 2026, M1 with 16 GB, load average 16 to 28, one run each, the same agent (Claude) and the same task: a travel form on a local page in Chrome with eight actions and a 0.7 s delay.
+All on 23 December 2026 on an M1 with 16 GB that was busy with other work.
+
+**Speed.** Load average 16 to 28, one run each, the same agent (Claude) and the same task: a travel form on a local page in Chrome with eight actions and a 0.7 s delay.
 
 | Way | Rounds | Wall clock |
 |---|---|---|
@@ -74,11 +92,18 @@ On 23 December 2026, M1 with 16 GB, load average 16 to 28, one run each, the sam
 
 The first way already used names for its targets, so it is a favourable baseline. This is one small task and no benchmark. It says nothing about OSWorld and cannot be compared with OpenAI's published numbers for Skydive, which come from a model that watches live video.
 
-`node scripts/computer-practice.mjs --mouse` runs the whole practice test on a Mac. The practice app writes down what really happened, and the test compares.
+**Correctness.** A simulated app sorts its table, renews its elements, opens dialogs and answers late, all at random, and writes down what was really pressed. On the same 1,000 tasks with 6,990 steps, version 1.8.0-rc.1 pressed something wrong 55 times and something twice 4 times; now both are 0. Over 12,000 more tasks with 84,652 steps: 0 wrong, 0 twice, 0 reported as done but missing. In 2,542 tasks it stopped, nearly always because an unexpected dialog was in the way. On the real Mac, 80 clicks in a table that sorts itself: 0 wrong; at two sorts per second 40 of 40 done, at eight per second 28 of 40, and 12 stops.
+
+**Lists.** STRESS_LINE
+
+`node scripts/computer-practice.mjs --mouse` runs the whole practice test on a Mac. `node scripts/computer-stress.mjs` runs the restless table, the parallel agents and the long lists. The practice app writes down what really happened, and the tests compare. `node scripts/computer-fuzz.mjs` runs the simulated app anywhere.
 
 ## Limits
 
 - An agent must know or see the steps. In an unknown app it needs a look first, and more calls.
 - Programs that draw their own surface (games, some design tools) are read through text recognition. Their clicks need the real mouse.
 - No voice, no live video and no drawing on the screen.
-- Very long tables are slow to search beyond the visible rows (3 s for 200 rows in the practice app).
+- Tables are read at the speed of the app: about 1 s for 200 rows with three columns. Asking in parallel does not help, because an app answers one question at a time.
+- Drop-down lists have to be opened. Neither native lists nor lists in Chrome accept a value directly, and keys sent to a background window do not arrive.
+- Between the last check of an element and the press there is about a millisecond in which a list could still move.
+- A page can hide any effect behind a harmless word. The labels are read, not the program behind them.
