@@ -1,10 +1,12 @@
 # Runtime 1.10.0-rc.6 / personal connector 0.8.5 candidate
 
+- **Corrected in 1.10.0-rc.5:** it allowed waits of 200 seconds, with 60 as the default for output. The front door on Netlify ends every request after 60 seconds, also a stream that is still sending: from a cloud chat, waits of 46 and 54 seconds came back, 58 and more were lost. Waits now end after 50 seconds at the latest, and a call that takes longer is answered as `queued` after 55.
+- **The relay stays below the daily limit by itself.** At the limit Cloudflare stops the whole relay, not only its database, so going on from memory helps only before that. The relay now counts its rows and stops using the database at 80 percent of the day's allowance. The internal `/status` shows the count.
 - When the relay is back before the computer has noticed, calls still find the computer at the front door instead of hearing that it is offline.
 
 # Runtime 1.10.0-rc.5 / personal connector 0.8.4 candidate: made for chats in the cloud
 
-- **One call can wait 200 seconds** instead of 20 (Claude gives a tool call 240). Each call costs a cloud chat a turn of some seconds and all its context, so a job of three minutes now takes one call and not nine. Commands, batches and output have longer default waits. A reply that takes longer than 15 seconds comes as an event stream with a sign of life every ten seconds, because hosts give up on a silent request.
+- One call can wait 50 seconds instead of 20. Each call costs a cloud chat a turn of some seconds and all its context. A reply that takes longer than 15 seconds comes as an event stream with a sign of life every ten seconds.
 - The relay delivers 48 calls at once instead of 16, so that chats that wait do not hold up others.
 - A chat that stops no longer keeps its request open.
 - The other way through the front door starts at once when the relay is lost, also while a slow job runs.

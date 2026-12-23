@@ -9,7 +9,7 @@ export function createCatalog({origin,token,shipped,ms=15000,fetchImpl=fetch,now
     if(now()<until)return Promise.resolve(value);
     return asking??=(async()=>{
       try{const r=await fetchImpl(origin+'/catalog',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}',signal:AbortSignal.timeout(4000)});if(!r.ok)throw Error('CHANNEL_HTTP_'+r.status);const c=await r.json();if(Array.isArray(c?.tools)&&c.tools.length)value=c;until=now()+ms;}
-      catch{until=now()+3000;}finally{asking=null;}
+      catch{until=now()+10000;}finally{asking=null;}
       return value;
     })();
   };
@@ -17,7 +17,8 @@ export function createCatalog({origin,token,shipped,ms=15000,fetchImpl=fetch,now
 // The channel is the normal way. When the relay itself is broken (it answers with an error of its own), a call goes through the
 // standby queue instead, under the same operation ID: the journal on the computer runs an ID once, whichever way it comes.
 // A reply that is only missing says nothing about the relay, and never causes a second dispatch.
-export const PATIENCE_MS=205000;
+// Netlify ends every request to an edge function after 60 seconds, also a stream (measured). So the reply comes before that, if necessary as "queued".
+export const PATIENCE_MS=55000;
 const BROKEN=/^CHANNEL_HTTP_(5\d\d|429)$/;
 export function createChannelClient({origin,token,catalog,legacyReceipt,standby,health={until:0},fetchImpl=fetch}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');
@@ -38,13 +39,14 @@ export function createChannelClient({origin,token,catalog,legacyReceipt,standby,
       const id=sha(mutating?'mutation:'+args.callId:crypto.randomUUID());
       const now=Date.now(),job={id,name,args,mutating,fingerprint:sha(canonical({name,args})),createdAt:now,expiresAt:now+600000};
       // The relay answers after 25 seconds at the latest. Asking for the same job again only goes on waiting, as long as the computer is there.
-      try{for(const end=now+PATIENCE_MS;;){const r=await request('/invoke',job,signal);if(state(r)!=='queued'||r.structuredContent.online!==true||Date.now()>end){
+      const end=now+PATIENCE_MS;
+      try{for(;;){const r=await request('/invoke',{...job,wait:Math.max(500,Math.min(25000,end-Date.now()))},signal);if(state(r)!=='queued'||r.structuredContent.online!==true||Date.now()>end-500){
           // The relay runs, but the computer has not come back to it yet: for up to a minute it is still at the other door.
-          if(standby&&r.structuredContent?.code==='MAC_AGENT_OFFLINE'){const other=await standby.invoke(name,args,signal,id);if(other.structuredContent?.code!=='MAC_AGENT_OFFLINE')return other;}
+          if(standby&&r.structuredContent?.code==='MAC_AGENT_OFFLINE'){const other=await standby.invoke(name,args,signal,id,end);if(other.structuredContent?.code!=='MAC_AGENT_OFFLINE')return other;}
           return r;
         }}}
       catch(e){
-        if(standby&&BROKEN.test(e.message)){const r=await standby.invoke(name,args,signal,id);if(r.structuredContent?.code!=='MAC_AGENT_OFFLINE')return r;}
+        if(standby&&BROKEN.test(e.message)){const r=await standby.invoke(name,args,signal,id,end);if(r.structuredContent?.code!=='MAC_AGENT_OFFLINE')return r;}
         return uncertain(id,args.callId,'CHANNEL_RESPONSE_NOT_OBSERVED');
       }
     },

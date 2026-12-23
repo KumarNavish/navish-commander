@@ -14,12 +14,12 @@ const until=async(f,what,ms=30000)=>{for(const end=Date.now()+ms;Date.now()<end;
 test('without Cloudflare the calls of cloud chats go through the front door, and come back to the relay later',{timeout:90000},async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'navish-ways-')),origin='https://front.example',channel='https://channel.example';
   const secret=crypto.randomBytes(32).toString('hex'),agentToken=crypto.randomBytes(32).toString('hex'),store=new Store(),health={until:0};
-  let cloudflare=false,sockets=[],got=[],ready=0;
+  let cloudflare=false,sockets=[],got=[],ready=0,polls=0;
   // The two hosted sides, in this process. "cloudflare" switches the relay on and off.
   const server=http.createServer(async(q,r)=>{
     const chunks=[];for await(const c of q)chunks.push(c);const u=origin+q.url,req=new Request(u,{method:q.method,headers:q.headers,...(chunks.length?{body:Buffer.concat(chunks)}:{})});
     let res;if(q.headers['x-side']==='channel')res=Response.json({error:'RELAY_NOT_STARTED',reason:'Exceeded allowed rows read in Durable Objects free tier.'},{status:503});
-    else if(q.url==='/agent/poll')res=await createPoll({agentToken,store,waitMs:400})(req);else res=await front(req);
+    else if(q.url.startsWith('/agent/poll')){polls++;res=await createPoll({agentToken,store,waitMs:400})(req);}else res=await front(req);
     r.writeHead(res.status,Object.fromEntries(res.headers));r.end(Buffer.from(await res.arrayBuffer()));
   });
   const wss=new WebSocketServer({noServer:true,handleProtocols:()=>'navish-agent'});
@@ -52,6 +52,12 @@ test('without Cloudflare the calls of cloud chats go through the front door, and
   const many=await Promise.all(Array.from({length:12},(_,i)=>call('commander_write_file',add('many-'+i))));assert.ok(many.every(r=>!r.isError),JSON.stringify(many.find(r=>r.isError)));assert.equal(new Set(lines()).size,13);assert.equal(lines().length,13);
   assert.ok(asked<6,'a broken relay is not asked for every call: '+asked);
   assert.match(await (await front(new Request(origin+'/oauth/authorize',{method:'POST',headers:{origin},body:new URLSearchParams({context})}))).text(),/relay on Cloudflare does not run/);
+
+  // Many chats that wait must not hide a new call, and waiting must not turn into a storm of questions.
+  const wait=i=>({device:'local',callId:'wait-'+i,command:'sleep 6; echo over',wait_ms:20000}),from=Date.now();polls=0;
+  const waiting=Promise.all(Array.from({length:30},(_,i)=>call('commander_start_process',wait(i))));await delay(2500);
+  const quick=Date.now();assert.ok(!(await call('commander_ping',{device:'local'})).isError);assert.ok(Date.now()-quick<2500,'a new call gets through: '+(Date.now()-quick));
+  const all=await waiting;assert.ok(all.every(r=>/over/.test(r.content[0].text)),JSON.stringify(all.find(r=>!/over/.test(r.content[0].text))));assert.ok(Date.now()-from<20000,String(Date.now()-from));assert.ok(polls<70,'polls: '+polls);
 
   // The relay comes back. The same call now arrives over both ways at the same moment.
   cloudflare=true;await until(()=>ready,'channel again\n'+log,70000);

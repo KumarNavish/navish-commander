@@ -152,7 +152,7 @@ async function pollFrontDoor(wanted=()=>true){
     try{
       if(Date.now()-heartbeat>60000){await request('/agent/heartbeat',{},shutdown.signal);heartbeat=Date.now();}
       if(inflight.size>=maxInflight){await Promise.race(inflight.values());continue;}
-      const {jobs}=await request('/agent/poll',undefined,shutdown.signal);
+      const {jobs}=await request('/agent/poll'+(inflight.size?'?busy='+[...inflight.keys()].map(id=>id.slice(0,16)).join(','):''),undefined,shutdown.signal);
       if(!on){on=true;if(config.channelOrigin)console.error(JSON.stringify({event:'standby-ready'}));}
       for(const job of jobs??[]){
         if(stopped())break;

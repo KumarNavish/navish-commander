@@ -1067,8 +1067,8 @@
           "wait_ms": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 200000,
-            "description": "Default 30000. Give a long command up to 200000 and save calls. Use 0 to start something that should keep running."
+            "maximum": 3600000,
+            "description": "Default 30000, at most 50000. Use 0 to start something that should keep running."
           },
           "sessionId": {
             "description": "Name for this process; default is the callId.",
@@ -1127,11 +1127,11 @@
             "maximum": 65536
           },
           "wait_ms": {
-            "default": 60000,
+            "default": 40000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 200000,
-            "description": "Up to 200000: one long wait costs less than many short ones."
+            "maximum": 3600000,
+            "description": "At most 50000 in one call."
           },
           "until": {
             "default": "exit",
@@ -1444,8 +1444,8 @@
             "default": 30000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 200000,
-            "description": "How long to wait for all of them."
+            "maximum": 3600000,
+            "description": "How long to wait for all of them, at most 50000."
           },
           "maxTotalBytes": {
             "default": 16384,
@@ -1481,11 +1481,11 @@
             "type": "string"
           },
           "wait_ms": {
-            "default": 60000,
+            "default": 40000,
             "type": "integer",
             "minimum": 0,
-            "maximum": 200000,
-            "description": "Up to 200000: one long wait costs less than many short ones."
+            "maximum": 3600000,
+            "description": "At most 50000 in one call."
           },
           "maxBytesPerWorker": {
             "default": 4096,
