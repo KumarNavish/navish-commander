@@ -4,6 +4,11 @@ Use ChatGPT or Claude as the reasoning agent and Commander as the execution laye
 
 **Runtime 1.6.0-rc.4 / personal connector 0.4.3** adds native Word, Excel and PDF workflows, images and explicit URL reads. The runtime does not discover or launch Codex, Claude Code or a separate model service. The chat client generates the code and commands, interprets outputs and decides the next step.
 
+
+## Chats in the cloud
+
+A chat on claude.ai reaches the computer through the connector, on one of two ways: the relay on Cloudflare, or the front door on Netlify when Cloudflare does not run the relay. Calls change over by themselves and never run twice. One call waits up to 50 seconds for its result, so ask for long waits instead of many short ones, and send independent calls together. The computer follows the main branch by itself. See the [personal connector](docs/PERSONAL_CONNECTOR.md).
+
 ## Work directly from chat
 
 Ask the connected chat to complete your task using Commander. The client should:
