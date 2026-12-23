@@ -42,6 +42,8 @@ export class WebRun extends Run{
   async see(){
     const t=await this.h.ask('tree');this.seq=t.seq;this.windows=t.windows;this.cut=t.truncated;Object.assign(this.page,{url:t.url,title:t.title});if(t.page&&t.page!==this.page.page){this.page.page=t.page;this.app={name:'web '+t.page};}this.allowed(false);
     let items=digest(t);for(const i of items)if(i.kind==='text'||i.kind==='heading')i.bare=true;
+    // The text that lies on a link is the name of the link.
+    const on_=items.filter(i=>i.f&&(i.kind==='link'||i.kind==='button')&&i.name.length>8);if(on_.length)items=items.filter(i=>!(i.kind==='text'||i.kind==='heading')||!i.f||!on_.some(l=>i.f[0]>=l.f[0]-1&&i.f[1]>=l.f[1]-1&&i.f[0]+i.f[2]<=l.f[0]+l.f[2]+1&&i.f[1]+i.f[3]<=l.f[1]+l.f[3]+1&&l.name.includes(i.name)));
     const w=this.rules.words;if(w.length)items=items.filter(i=>!w.some(x=>letters(`${i.name} ${i.value??''}`).includes(x)));
     items.doc=Math.floor(t.seq/1e7);items.tab=this.page.page;this.seen=Date.now();return this.items=items;
   }
@@ -119,19 +121,19 @@ export class WebRun extends Run{
       if(!hit)throw fail('NOT_FOUND',`the list has no "${text}"; it has: ${options.map(o=>o.name).filter(Boolean).slice(0,30).join(' | ')}`);
       const r=await this.h.ask('choose',{...on(i),k:hit.k,name:hit.name});return r.already?'already so':`now ${r.now}`;
     }
-    let r=await this.h.ask('set',{...on(i),value:text});
+    const had=i.ac?new Set(this.items.map(x=>x.ref)):null;let r=await this.h.ask('set',{...on(i),value:text});
     if(r.file){const files=text.split('\n').map(f=>f.trim().replace(/^~(?=\/)/,process.env.HOME??'~')).filter(Boolean),miss=files.find(f=>!fs.existsSync(f));if(miss)throw fail('NOT_FOUND',`there is no file ${miss}`);await this.h.ask('file',{...on(i),files});return `= ${files.map(f=>path.basename(f)).join(', ')}`;}
     const norm=t=>String(t??'').replace(/\r\n?/g,'\n').replace(/\u00A0/g,' ').trimEnd(),same=t=>norm(t)===norm(text);
     if(r.rich||!same(r.now)&&letters(r.now)!==letters(text))r={now:(await this.typed(i,text)).text};
     if(!i.secret&&!same(r.now)&&letters(r.now)!==letters(text)){for(const end=Date.now()+this.left(300);Date.now()<end&&!same(r.now);){await sleep(20);r={now:(await this.h.ask('read',on(i))).text};}if(!same(r.now)&&letters(r.now)!==letters(text))throw fail('NOT_ACCEPTED',`the field shows ${q(String(r.now))} instead`);}
-    if(i.ac&&text)return this.suggested(i,text);
+    if(i.ac&&text)return this.suggested(i,text,had);
     return `= ${i.secret?'(hidden)':q(same(r.now)?text:String(r.now))}`;
   }
   /** A field with suggestions counts only once one of them is chosen. If one is exactly the text, take it; otherwise say what there is. */
-  async suggested(i,text){
-    const start=Date.now();let offer=[],r=null;
+  async suggested(i,text,had){
+    const start=Date.now(),w=plain(text);let offer=[];
     for(let quiet=start;Date.now()-start<this.left(2500);){
-      const items=await this.see();offer=items.filter(x=>x.kind==='menu item'&&!x.off&&x.name);const w=plain(text),hit=offer.filter(x=>plain(x.name)===w||plain(x.name).split(' | ').includes(w));
+      const items=await this.see();offer=items.filter(x=>!x.off&&x.name&&x.ref!==i.ref&&(x.kind==='menu item'||!had.has(x.ref)&&/^(button|link|row)$/.test(x.kind)&&plain(x.name).includes(w)));const hit=offer.filter(x=>plain(x.name)===w||plain(x.name).split(' | ').includes(w));
       if(hit.length)try{await this.h.ask('press',{ref:hit[0].ref});await this.h.ask('settle',{since:this.seq});return `= ${q(hit[0].name)}, chosen from the list`;}catch(e){if(e.code!=='STALE_REF')throw e;continue;}
       if(offer.length&&Date.now()-quiet>350)break;if(!offer.length&&Date.now()-start>700&&Date.now()-quiet>450)break;
       if(await this.change(120))quiet=Date.now();
