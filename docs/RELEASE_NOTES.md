@@ -5,6 +5,8 @@
 - `parallel` works on several records at once, each in a page of its own. `hover` is a new step.
 - **Every client follows by itself.** The computer checks the main branch on GitHub every five minutes and installs a new version at a moment when no call is running. Local clients go through `src/live.mjs`, which changes over between two calls in the middle of a session. Hosted clients get tools and instructions from the installed version, so a new tool needs no publishing.
 - **No installation password.** When a program wants to connect, a window on the owner's computer asks, with the same code as in the browser. After a no nobody can ask for ten minutes. Existing connections stay.
+- A search pattern from an agent runs apart and for one second at most. Before, a pattern such as `(a+)+$` could stop Commander for everybody.
+- Without ripgrep, a search with a folder pattern such as `src/**/*.mjs` found nothing. Both scanners now read patterns in the same way.
 - Corrected: the documentation said that pages in Chrome windows always work in the background. A window that was never visible gives no page content.
 
 # Runtime 1.9.0-rc.2 / personal connector 0.7.1 candidate: typing goes into the right window

@@ -1,3 +1,4 @@
+import vm from 'node:vm';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
@@ -336,10 +337,17 @@ export function readProcessOutputTool(args,P){
   const m=byPid(P,args.pid)||meta(P,args.sessionId);if(!m)throw new Error('session not found');
   const st=sessionState(m,P);return {...st,...readOutputWindow(st.outputFile,args.offset??-65536,args.maxBytes??1048576)};
 }
+/**
+ * A search pattern from an agent. It runs apart from the server and for one second at most: a pattern like (a+)+$ can need hours for one line,
+ * and nobody else would get an answer in that time. lines gives the numbers of the lines that match.
+ */
 function expression(value,label){
   if(value==null)return null;
-  try{const inline=/^\(\?([ims]+)\)/.exec(value);return new RegExp(inline?value.slice(inline[0].length):value,inline?.[1]??'');}
-  catch(e){throw Object.assign(new Error(`invalid ${label}: ${e.message}`),{code:'INVALID_PROCESS_ARGUMENT',dispatched:false});}
+  const inline=/^\(\?([ims]+)\)/.exec(value),room=vm.createContext(Object.assign(Object.create(null),{source:inline?value.slice(inline[0].length):value,flags:inline?.[1]??'',texts:[]}));
+  const run=code=>{try{return vm.runInContext(code,room,{timeout:1000});}catch(e){
+    throw Object.assign(new Error(e.code==='ERR_SCRIPT_EXECUTION_TIMEOUT'?`the ${label} takes too long; make it simpler`:`invalid ${label}: ${e.message}`),{code:'INVALID_PROCESS_ARGUMENT',dispatched:false});}};
+  run('re=new RegExp(source,flags)');
+  return {test:text=>{room.texts=[text];return run('re.test(texts[0])');},lines:texts=>{room.texts=texts;return new Set(JSON.parse(run('{const hits=[];for(let i=0;i<texts.length;i++)if(re.test(texts[i]))hits.push(i);JSON.stringify(hits)}')));}};
 }
 /**
  * Wait inside this call in place of many polls. until 'output' (the default here) returns at the first new output,
@@ -365,7 +373,7 @@ export async function readProcessOutputWithWait(args,P){
       if(filter){
         const page=readOutputWindow(result.outputFile,args.offset??-1048576,1048576),lines=page.output.split(/\r?\n/);
         const max=args.maxBytes??1048576,kept=[];let bytes=0,matches=0;
-        for(const line of lines)if(filter.test(line)){matches++;const n=Buffer.byteLength(line)+1;if(bytes+n<=max){kept.push(line);bytes+=n;}}
+        const hits=filter.lines(lines);for(const [k,line] of lines.entries())if(hits.has(k)){matches++;const n=Buffer.byteLength(line)+1;if(bytes+n<=max){kept.push(line);bytes+=n;}}
         Object.assign(result,page,{output:kept.join('\n'),filter:args.filter,matches});
       }
       return pattern?{...result,matched}:result;

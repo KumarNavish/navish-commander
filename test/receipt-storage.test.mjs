@@ -41,7 +41,9 @@ test('after a power failure a call whose ending was lost is uncertain and never 
 test('one supervisor does command after command, and a command outlives its server',async()=>{
   const {root,P}=home();try{
     const go=(id,command,more={})=>startProcessTool({sessionId:id,command,shell:'/bin/sh',transport:'auto',cwd:root,timeout_ms:4000,...more},P),a=await go('s1','echo one; exit 3',{env:{ONLY_HERE:'1'}}),b=await go('s2','echo "two ${ONLY_HERE:-clean}"');
-    assert.deepEqual([a.exitCode,a.output.trim(),b.exitCode,b.output.trim()],[3,'one',0,'two clean'],'nothing of one command reaches the next');assert.equal(a.helperPid,b.helperPid);
+    assert.deepEqual([a.exitCode,a.output.trim(),b.exitCode,b.output.trim()],[3,'one',0,'two clean'],'nothing of one command reaches the next');
+    // The helper reports back a moment after the reply. On a slow computer the second command can be quicker than that.
+    let again=b,before=a;for(let k=0;k<20&&again.helperPid!==before.helperPid;k++){await new Promise(ok=>setTimeout(ok,100));before=again;again=await go('again'+k,'true');}assert.equal(again.helperPid,before.helperPid,'one helper after another command');
     const [c,d]=await Promise.all([go('s3','sleep 0.4; echo c'),go('s4','echo d')]);assert.notEqual(c.helperPid,d.helperPid);assert.deepEqual([c.output.trim(),d.output.trim()],['c','d']);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

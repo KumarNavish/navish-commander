@@ -217,12 +217,14 @@ export class CommanderChannel extends DurableObject {
     try{
       const b=await decodeChannelMessage(message),a=ws.deserializeAttachment();
       if(b.type==='ready'){
-        a.ready=true;a.seen=Date.now();a.asks=b.asks===true;
+        a.ready=true;a.seen=Date.now();a.asks=b.asks===true;a.build=build.sourceSha256;
         a.maxInflight=Number.isInteger(b.maxInflight)?Math.min(Math.max(1,b.maxInflight),MAX_DO_INFLIGHT):LEGACY_INFLIGHT;
         ws.serializeAttachment(a);ws.send(JSON.stringify({type:'ready',maxInflight:a.maxInflight,takesCatalog:true}));await this.dispatch();return;
       }
       if(!a.ready)throw Error('STALE_CONNECTION');
       a.seen=Date.now();ws.serializeAttachment(a);
+      // After a publishing the old connection lives on and knows nothing of what is new. A quiet one starts again.
+      if(b.type==='ping'&&a.build!==build.sourceSha256&&!a.inflight.length){ws.close(1000,'New version');return;}
       if(b.type==='ping'){ws.send(JSON.stringify({type:'pong'}));await this.dispatch();return;}
       if(b.type==='approval'){const q=this.question;if(q&&q.id===b.id&&q.state==='waiting'&&Date.now()-q.at<75000)this.question={...q,state:b.answer==='allowed'?'allowed':b.answer==='denied'?'denied':'unanswered',done:Date.now()};return;}
       if(b.type==='catalog'){

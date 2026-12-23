@@ -63,6 +63,14 @@ test('waiting happens inside the call: exit, pattern, new output, and full pages
     await l.text('force_terminate',{sessionId:'big'});
   }finally{await l.close();}
 });
+test('a pattern that would take for ever ends after a second and nobody else has to wait',async()=>{
+  const l=await lab();try{
+    await l.read('start_process',{callId:'evil',sessionId:'evil',command:`node -e "console.log('a'.repeat(60)+'!')"`,wait_ms:5000});const t=Date.now();
+    for(const how of ['pattern','filter']){const r=await l.raw('process_output',{sessionId:'evil',offset:0,[how]:'(a+)+$'},true).then(x=>JSON.stringify(x),e=>String(e));assert.match(r,/takes too long/);}assert.ok(Date.now()-t<6000);
+    assert.match(await l.read('process_output',{sessionId:'evil',offset:0,filter:'(?i)A{3}'}),/aaa/);
+    assert.match(JSON.stringify(await l.raw('process_output',{sessionId:'evil',offset:0,filter:'('},true).catch(e=>String(e))),/invalid filter/);
+  }finally{await l.close?.();await l.end?.();}
+});
 test('filter reads only the matching lines of a long log',async()=>{
   const l=await lab();
   try{
@@ -134,7 +142,7 @@ test('a search below a hidden folder finds the same as a search elsewhere, with 
       for(const [name,text] of [['a.js','needle 1'],['src/b.js','x\nneedle 2'],['src/lib/c.mjs','needle 3'],['src/lib/d.txt','needle 4'],['.secret/e.js','needle 5'],['.f.js','needle 6'],['src/.git/g.js','needle 7'],['node_modules/h.js','needle 8'],['src/we ird [1].js','needle 9']]){
         fs.mkdirSync(path.dirname(path.join(root,name)),{recursive:true});fs.writeFileSync(path.join(root,name),text+'\n');
       }
-      for(const [searchType,pattern] of [['content','needle'],['files','[a-z]']])for(const filePattern of [undefined,'*.js','*.js|*.txt'])for(const includeHidden of [false,true]){
+      for(const [searchType,pattern] of [['content','needle'],['files','[a-z]']])for(const filePattern of [undefined,'*.js','*.js|*.txt','src/**/*.mjs','src/*.js','**/lib/?.txt'])for(const includeHidden of [false,true]){
         const found=[];
         // An empty lookahead changes nothing except that the slower JavaScript scanner does the work.
         for(const suffix of ['','(?=)']){
@@ -143,7 +151,7 @@ test('a search below a hidden folder finds the same as a search elsewhere, with 
           found.push(body(text).split('\n').filter(x=>x.startsWith(root)).map(x=>x.slice(root.length+1)).sort());
         }
         assert.deepEqual(found[0],found[1],JSON.stringify({top,searchType,filePattern,includeHidden}));
-        assert.ok(found[0].length>=3);seen.push(found[0].join());
+        assert.ok(found[0].length>=(filePattern?.includes('/')?1:3));seen.push(found[0].join());
       }
       const one=await l.read('start_search',{path:path.join(root,'src/b.js'),pattern:'needle',searchType:'content'});assert.equal(header(one).total,1);assert.match(one,/src\/b\.js\n/);
       const deep=await l.read('start_search',{path:root,pattern:'needle',searchType:'content',filePattern:'src/**/*.mjs'});assert.equal(header(deep).total,1);

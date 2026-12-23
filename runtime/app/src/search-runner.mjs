@@ -208,8 +208,12 @@ if(isMainThread){
   const regex=q.literalSearch?null:new RegExp(q.pattern,q.ignoreCase?'i':'');
   const needleLower=q.ignoreCase?q.pattern.toLowerCase():q.pattern;
   const match=text=>regex?regex.test(text):(q.ignoreCase?text.toLowerCase().includes(needleLower):text.includes(q.pattern));
-  function glob(pattern){return new RegExp('^'+pattern.split('').map(c=>c==='*'?'.*':c==='?'?'.':'\\^$+?.()|{}[]'.includes(c)?'\\'+c:c).join('')+'$',q.ignoreCase?'i':'');}
-  const filters=q.filePattern?q.filePattern.split('|').map(glob):null;
+  // The same meaning as in ripgrep: without a slash a pattern is about the name, with one about the path below the search folder; ** goes through folders, * does not.
+  function glob(pattern){
+    const deep=pattern.includes('/'),re=new RegExp('^'+pattern.replace(/^\//,'').replace(/\*\*\/|\*\*|[\s\S]/g,t=>t==='**/'?'(?:.*/)?':t==='**'?'.*':t==='*'?'[^/]*':t==='?'?'[^/]':t.replace(/[\\^$+?.()|{}[\]]/g,'\\$&'))+'$',q.ignoreCase?'i':'');
+    return file=>re.test(deep?path.relative(q.path,file).split(path.sep).join('/'):path.basename(file));
+  }
+  const filters=q.filePattern?q.filePattern.split('|').filter(Boolean).map(glob):null;
   const emit=row=>{
     const text=JSON.stringify(row)+'\n',size=Buffer.byteLength(text);
     if(count>=q.maxResults||bytes+size>16*1024*1024){truncated=true;return false;}
@@ -272,7 +276,7 @@ if(isMainThread){
         await scan(path.join(file,ent.name));if(truncated)break;
       }return;
     }
-    if(!st.isFile()||(filters&&!filters.some(re=>re.test(path.basename(file)))))return;
+    if(!st.isFile()||(filters&&!filters.some(fits=>fits(file))))return;
     scannedFiles++;
     if(q.searchType==='files'){if(match(path.relative(q.path,file)||path.basename(file)))emit({path:file});return;}
     if(st.size>16*1024*1024){skippedFiles++;return;}
