@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {askOwner} from './ask-owner.mjs';
-import {executeJournaledJob,compactJournal} from './journal.mjs';
+import {executeJournaledJob,compactJournal,recorded} from './journal.mjs';
 import {toolResult} from './queue.mjs';
 import {runChannelAgent,DEFAULT_CHANNEL_MAX_INFLIGHT,MAX_CHANNEL_INFLIGHT_LIMIT} from './channel-agent.mjs';
 import {boundResultEnvelope} from './result-envelope.mjs';
@@ -146,11 +146,12 @@ setTimeout(compact,5*60*1000).unref();
  * for the time in which the relay does not run. `wanted` says when.
  */
 async function pollFrontDoor(wanted=()=>true){
-  let heartbeat=0,backoff=1000,on=false;
+  let heartbeat=0,backoff=1000,on=false,seen=new Set();
   while(!stopped()){
     if(!wanted()){if(on)console.error(JSON.stringify({event:'standby-ended'}));on=false;heartbeat=0;await sleep(3000);continue;}
     try{
-      if(Date.now()-heartbeat>60000){await request('/agent/heartbeat',{},shutdown.signal);heartbeat=Date.now();}
+      // The first sign of life has to arrive before anything else; the later ones hold nobody up.
+      if(Date.now()-heartbeat>60000){const first=!heartbeat,beat=request('/agent/heartbeat',{},shutdown.signal);heartbeat=Date.now();if(first)await beat;else beat.catch(()=>{heartbeat=1;});}
       if(inflight.size>=maxInflight){await Promise.race(inflight.values());continue;}
       const {jobs}=await request('/agent/poll'+(inflight.size?'?busy='+[...inflight.keys()].map(id=>id.slice(0,16)).join(','):''),undefined,shutdown.signal);
       if(!on){on=true;if(config.channelOrigin)console.error(JSON.stringify({event:'standby-ready'}));}
@@ -161,8 +162,9 @@ async function pollFrontDoor(wanted=()=>true){
         inflight.set(job.id,p);
       }
       backoff=1000;
-      // An already-running pending job must not create a tight network loop.
-      if(jobs?.length)await sleep(500);
+      // Jobs that run are named in the next question, so there is no pause here. Only an older front door sends them again.
+      if(jobs?.length&&jobs.every(j=>seen.has(j.id)))await sleep(500);
+      seen=new Set(jobs?.map(j=>j.id));
     }catch(e){if(stopped())break;console.error(JSON.stringify({event:'relay-unavailable',code:e.message,retryInMs:backoff}));await sleep(backoff);backoff=Math.min(backoff*2,60000);}
   }
 }
@@ -176,7 +178,7 @@ try{
   await localServer();
   if(config.channelOrigin){
     const other=standby();
-    await Promise.all([runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob:executeOnce,stopped,signal:shutdown.signal,maxInflight,present:presentResponse,catalog:liveCatalog,approve:askOwner,onState:other.onState}),
+    await Promise.all([runChannelAgent({origin:config.channelOrigin,token:config.agentToken,executeJob:executeOnce,stopped,signal:shutdown.signal,maxInflight,present:presentResponse,catalog:liveCatalog,approve:askOwner,receipt:id=>recorded(config.stateDir,id),onState:other.onState}),
       config.origin===config.channelOrigin?null:pollFrontDoor(other.wanted)]);
   }else await pollFrontDoor();
   await Promise.allSettled(inflight.values());

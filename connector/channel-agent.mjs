@@ -7,7 +7,7 @@ import {boundResultEnvelopeWithJson} from './result-envelope.mjs';
 export const DEFAULT_CHANNEL_MAX_INFLIGHT=48;
 export const MAX_CHANNEL_INFLIGHT_LIMIT=64;
 
-export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,present,catalog,approve,onState,WebSocketImpl=WebSocket,log=console.error}) {
+export async function runChannelAgent({origin,token,executeJob,stopped,signal,maxInflight=DEFAULT_CHANNEL_MAX_INFLIGHT,present,catalog,approve,receipt,onState,WebSocketImpl=WebSocket,log=console.error}) {
   if(!/^https:\/\/[^/]+$/.test(origin)||!token||token.length<40)throw Error('INVALID_CHANNEL_CONFIG');
   const concurrency=Number.isInteger(maxInflight)?Math.min(Math.max(1,maxInflight),MAX_CHANNEL_INFLIGHT_LIMIT):DEFAULT_CHANNEL_MAX_INFLIGHT;
   let backoff=1000,since=0;
@@ -61,7 +61,7 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,ma
         const onOpen=()=>{
           if(settled)return;
           opened=true;lastSeen=Date.now();
-          try{ws.send(JSON.stringify({type:'ready',maxInflight:concurrency,...(approve?{asks:true}:{})}));}catch{disconnect();}
+          try{ws.send(JSON.stringify({type:'ready',maxInflight:concurrency,...(approve?{asks:true}:{}),...(receipt?{receipts:true}:{})}));}catch{disconnect();}
         };
         const onMessage=event=>{
           if(settled)return;
@@ -77,6 +77,10 @@ export async function runChannelAgent({origin,token,executeJob,stopped,signal,ma
           }
           // A program wants to connect. Only the owner answers, in a window on this computer.
           if(message?.type==='approve'){if(approve)Promise.resolve().then(()=>approve(message)).catch(()=>'unanswered').then(answer=>{log(JSON.stringify({event:'connection-'+answer,client:String(message.client).slice(0,80)}));if(!settled&&ws.readyState===1)ws.send(JSON.stringify({type:'approval',id:message.id,answer}));});return;}
+          // The journal here is the only lasting record of a call, so the relay asks it.
+          if(message?.type==='receipt'){if(receipt)Promise.resolve().then(()=>receipt(String(message.id))).then(async r=>{
+            const m=r.response?boundResultEnvelopeWithJson({type:'receipt',id:message.id,...r},MAX_CHANNEL_MESSAGE_BYTES,present):{message:{type:'receipt',id:message.id,...r}};
+            const wire=await encodeChannelMessage(m.message,m.serialized);if(!settled&&ws.readyState===1)ws.send(wire);}).catch(e=>log(JSON.stringify({event:'receipt-not-sent',code:e.message})));return;}
           if(message?.type==='catalog'){log(JSON.stringify({event:'catalog-live',version:message.version,tools:message.tools}));return;}
           if(message?.type==='ack'){acks.get(message.id)?.resolve();return;}
           if(message?.type!=='job'||stopped())return;

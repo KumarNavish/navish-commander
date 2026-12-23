@@ -18,10 +18,15 @@ const save=s=>{fs.writeFileSync(file+'.new',JSON.stringify(s,null,2));fs.renameS
 async function main(){
   const s=read(file),remote=git('ls-remote','origin','refs/heads/main')?.split(/\s/)[0];
   if(!/^[a-f0-9]{40}$/.test(remote??'')){if(now)say({state:'github-not-reached'});return;}
-  if(remote===s.installed||!now&&(remote===s.failed||remote===s.older)){if(now)say({state:'up-to-date',version:s.version});return;}
-  try{fs.mkdirSync(lock);}catch{if(Date.now()-(fs.statSync(lock,{throwIfNoEntry:false})?.mtimeMs??0)<30*60000){if(now)say({state:'another-update-runs'});return;}}
+  if(remote===s.installed||!now&&(remote===s.older||remote===s.failed&&!(s.again&&Date.now()>=s.again))){if(now)say({state:'up-to-date',version:s.version});return;}
+  try{fs.mkdirSync(lock);}catch{if(Date.now()-(fs.statSync(lock,{throwIfNoEntry:false})?.mtimeMs??0)<90*60000){if(now)say({state:'another-update-runs'});return;}}
   step('A new version is on GitHub. Getting it …');
-  const was=git('rev-parse','HEAD'),stop=why=>{if(was&&git('rev-parse','HEAD')!==was)git('checkout','-q','--detach',was);save({...s,failed:remote,why,at:new Date().toISOString()});say({state:'not-installed',commit:remote.slice(0,7),why});process.exitCode=1;};
+  const was=git('rev-parse','HEAD'),stop=(why,bad=false)=>{
+    if(was&&git('rev-parse','HEAD')!==was)git('checkout','-q','--detach',was);
+    // A version that does not work here is left alone. Everything else, such as no network or a computer that is too busy, may be over later.
+    const tries=(s.failed===remote?s.tries??1:0)+1,again=bad||tries>5?null:Date.now()+tries*10*60000;
+    save({...s,failed:remote,why,tries,again,at:new Date().toISOString()});say({state:'not-installed',commit:remote.slice(0,7),why,...(again?{again:new Date(again).toISOString()}:{})});process.exitCode=1;
+  };
   try{
     if(git('status','--porcelain','--untracked-files=no')!=='')return stop(`${repo} has changes of its own`);
     if(git('fetch','-q','origin','refs/heads/main')===null)return stop('git could not get the version');
@@ -34,11 +39,12 @@ async function main(){
     const l=read(path.join(repo,'package-lock.json'));delete l.version;if(l.packages?.[''])delete l.packages[''].version;const sum=crypto.createHash('sha256').update(JSON.stringify(l)).digest('hex');
     if(sum!==s.libraries||!fs.existsSync(path.join(repo,'node_modules/@modelcontextprotocol/sdk/package.json'))){step('Installing its libraries …');const r=run('npm',['ci','--ignore-scripts','--no-audit','--no-fund'],{timeout:600000});if(r.status!==0)return stop('npm: '+String(r.stderr).slice(-300));}
     const result=path.join(base,'last-update.json'),before=read(result).at;step('Trying it out and installing it at a quiet moment. This can take some minutes, longer if the relay needs a repair …');
-    const r=run(process.execPath,[path.join(repo,'connector/update-agent.mjs')],{timeout:600000});if(r.status!==0)return stop(String(r.stderr).slice(-400));
+    const r=run(process.execPath,[path.join(repo,'connector/update-agent.mjs')],{timeout:1800000});if(r.status!==0)return stop(r.error?.code==='ETIMEDOUT'?'it took longer than half an hour':String(r.stderr).slice(-400));
     let done={};for(const end=Date.now()+12*60000;Date.now()<end;await sleep(500)){done=read(result);if(done.at&&done.at!==before)break;}
-    if(done.state!=='updated')return stop('the new version did not connect: '+(done.state??'no answer'));
+    if(done.state!=='updated')return stop('the new version did not connect: '+(done.state??'no answer'),true);
     const version=read(path.join(repo,'package.json')).version,next={installed:remote,version,libraries:sum,at:new Date().toISOString()};save(next);say({state:'installed',version,commit:remote.slice(0,7),seconds:done.seconds});
-    await hosted(next);
+    // While the relay was broken, the update has already published the hosted part.
+    if(done.hosted){save({...next,hosted:done.hosted});say({state:'hosted',result:done.hosted});}else await hosted(next);
   }finally{fs.rmSync(lock,{recursive:true,force:true});}
 }
 /** Publishes the hosted code of a checkout. It never opens a sign-in by itself. */

@@ -56,10 +56,11 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
     return form?Object.fromEntries(new URLSearchParams(raw)):JSON.parse(raw||'{}');
   }
   return async function handler(req) {
+    const began=Date.now();
     const u=new URL(req.url),p=u.pathname;
     if(u.origin!==origin)return json({error:'INVALID_HOST'},400);
     try {
-      const catalog=await current();
+      let catalog=p==='/mcp'?null:await current(p==='/health');
       if(req.method==='GET'&&p==='/health')return json({service:'navish-commander-personal',transport:'authenticated-mcp',version:catalog.version,connector:buildInfo??null});
       if(req.method==='GET'&&p==='/.well-known/oauth-protected-resource')return json(auth.protectedMetadata);
       if(req.method==='GET'&&p==='/.well-known/oauth-authorization-server')return json(auth.metadata);
@@ -99,6 +100,7 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
       const requestOrigin=req.headers.get('origin');
       if(!auth.requestOriginAllowed(requestOrigin,identity.client_id))return json({error:'INVALID_ORIGIN'},403);
       const parsed=req.method==='POST'?await body(req):undefined;
+      catalog=await current([parsed].flat().some(m=>m?.method==='tools/list'));
       const server=new Server({name:'navish-commander-personal',version:catalog.version},{capabilities:{tools:{}},
         // What Commander can do comes from the installed version. Only the last sentences are about this relay.
         instructions:(catalog.instructions??'Runs shell commands, file work, searches, browser steps and parallel batches on the computer of the owner, for work the owner authorized. You do the thinking; Commander only executes.')
@@ -124,6 +126,8 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
       const transport=new WebStandardStreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
       await server.connect(transport);
       const done=transport.handleRequest(req,{parsedBody:parsed,authInfo:{token:'[authenticated]',clientId:identity.client_id,scopes:[SCOPE]}}).finally(()=>server.close());
+      // Where the time of a call goes, without what it says: the kind of request, the tool, when it came and how long it took here.
+      const m=[parsed].flat()[0];done.finally(()=>console.log(JSON.stringify({mcp:m?.method??req.method,...(m?.params?.name?{tool:String(m.params.name).slice(0,64)}:{}),at:began,ms:Date.now()-began}))).catch(()=>{});
       return await inTime(done,parsed?.id,/text\/event-stream/.test(req.headers.get('accept')??''),streamAfterMs);
     }catch(e){return json({error:'invalid_request'},400);}
   };

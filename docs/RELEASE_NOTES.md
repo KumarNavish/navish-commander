@@ -1,3 +1,21 @@
+# Runtime 1.10.0-rc.9 / personal connector 0.8.8 candidate
+
+- The changes of 0.8.7 did not make a call over the front door faster: 1.33 s before, 1.41 s after, for a tiny command, measured from a cloud chat. The storage behind the front door is in the United States and takes most of the time. A reply is now stored in one step instead of three, and signs of life hold nobody up.
+- The front door logs the kind of each request, the tool, when it came and how long it took, and nothing of its content.
+
+# Runtime 1.10.0-rc.8 / personal connector 0.8.7 candidate: every call takes the short way
+
+- **The relay writes no call to its database any more.** Calls live in its memory while somebody waits, and the journal on the computer is their only lasting record; the relay asks it for a receipt. A call costs no database row, so the daily limit of the free plan cannot stop the relay again, and no call waits for a disk in the cloud. This replaces the row budget of 0.8.5. Records of older versions stay where they are, unused.
+- Over the front door: two round trips from the chat to the computer instead of five, no fixed pause of half a second on the computer, replies through the edge instead of a slower function, and shorter pauses between questions.
+- A call does not wait for the tool list, and a reply does not wait for the disk of the computer.
+
+# Runtime 1.10.0-rc.7 / personal connector 0.8.6 candidate: updates also work on a busy computer
+
+- An automatic update gave up after ten minutes, because it copied 350 MB of libraries at the lowest priority while other programs used the whole computer. The libraries are now there once for all releases that need the same ones, without the tools that only publish and test (150 instead of 400 MB), and usually nothing has to be copied.
+- An update that failed for a reason that may pass, such as no network, is tried again after 10, 20, 30, 40 and 50 minutes. A version that does not connect is still left alone.
+- An update that has published the hosted part already does not publish it again.
+- Rehearsed with the real relay code and the real agent: 391 calls, one after the other, while Cloudflare came back; all answered, 391 effects, the slowest took 0.42 s.
+
 # Runtime 1.10.0-rc.6 / personal connector 0.8.5 candidate
 
 - **Corrected in 1.10.0-rc.5:** it allowed waits of 200 seconds, with 60 as the default for output. The front door on Netlify ends every request after 60 seconds, also a stream that is still sending: from a cloud chat, waits of 46 and 54 seconds came back, 58 and more were lost. Waits now end after 50 seconds at the latest, and a call that takes longer is answered as `queued` after 55.
