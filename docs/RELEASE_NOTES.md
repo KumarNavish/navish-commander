@@ -1,3 +1,8 @@
+# Runtime 1.10.0-rc.9 / personal connector 0.8.8 candidate
+
+- The changes of 0.8.7 did not make a call over the front door faster: 1.33 s before, 1.41 s after, for a tiny command, measured from a cloud chat. The storage behind the front door is in the United States and takes most of the time. A reply is now stored in one step instead of three, and signs of life hold nobody up.
+- The front door logs the kind of each request, the tool, when it came and how long it took, and nothing of its content.
+
 # Runtime 1.10.0-rc.8 / personal connector 0.8.7 candidate: every call takes the short way
 
 - **The relay writes no call to its database any more.** Calls live in its memory while somebody waits, and the journal on the computer is their only lasting record; the relay asks it for a receipt. A call costs no database row, so the daily limit of the free plan cannot stop the relay again, and no call waits for a disk in the cloud. This replaces the row budget of 0.8.5. Records of older versions stay where they are, unused.

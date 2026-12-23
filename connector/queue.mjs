@@ -27,7 +27,7 @@ export function createQueue({store,catalog,now=()=>Date.now(),waitMs=40000,delay
       store.get('agent/heartbeat',{type:'json',consistency:'strong'})]);
     const request=saved.modified?candidate:await store.get('requests/'+id,{type:'json',consistency:'strong'});
     if(!request||request.fingerprint!==fingerprint)throw Error('CALL_ID_CONFLICT');
-    if(existing)return existing.response;
+    if(existing?.fingerprint===fingerprint)return existing.response;
     if(saved.modified&&(!heartbeat||now()-heartbeat.at>180000)){
       await store.delete('requests/'+id);
       return toolResult({state:'blocked',code:'MAC_AGENT_OFFLINE',dispatched:false,retrySafe:false},true);
@@ -36,15 +36,14 @@ export function createQueue({store,catalog,now=()=>Date.now(),waitMs=40000,delay
     // durable request again only restores queue visibility, never a new intent.
     await store.setJSON('pending/'+id,request,{onlyIfNew:true});
     const from=now(),until=Math.min(from+waitMs,end);
-    while(now()<until&&!signal?.aborted){const r=await store.get('results/'+id,{type:'json',consistency:'strong'});if(r)return r.response;const age=now()-from;await delay(age<3000?50:age<10000?200:1000);}
+    while(now()<until&&!signal?.aborted){const r=await store.get('results/'+id,{type:'json',consistency:'strong'});if(r?.fingerprint===fingerprint)return r.response;const age=now()-from;await delay(age<3000?50:age<10000?200:1000);}
     return receipt(id);
   }
   async function complete({id,fingerprint,response}) {
     if(!/^[a-f0-9]{64}$/.test(id??''))throw Error('INVALID_OPERATION_ID');
-    const request=await store.get('requests/'+id,{type:'json',consistency:'strong'});
-    if(!request||request.fingerprint!==fingerprint||!response||!Array.isArray(response.content))throw Error('INVALID_RESULT');
-    await store.setJSON('results/'+id,{response,finishedAt:now(),fingerprint},{onlyIfNew:true});
-    await store.delete('pending/'+id);
+    if(!/^[a-f0-9]{64}$/.test(fingerprint??'')||!response||!Array.isArray(response.content))throw Error('INVALID_RESULT');
+    // One write, because somebody is waiting for it. Whoever reads it checks that it belongs to the call.
+    await Promise.all([store.setJSON('results/'+id,{response,finishedAt:now(),fingerprint},{onlyIfNew:true}),store.delete('pending/'+id)]);
     return {accepted:true,id};
   }
   return {invoke,receipt,complete};

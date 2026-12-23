@@ -56,6 +56,7 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
     return form?Object.fromEntries(new URLSearchParams(raw)):JSON.parse(raw||'{}');
   }
   return async function handler(req) {
+    const began=Date.now();
     const u=new URL(req.url),p=u.pathname;
     if(u.origin!==origin)return json({error:'INVALID_HOST'},400);
     try {
@@ -125,6 +126,8 @@ export function createHandler({origin,secret,agentToken,store,catalog:given,appr
       const transport=new WebStandardStreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
       await server.connect(transport);
       const done=transport.handleRequest(req,{parsedBody:parsed,authInfo:{token:'[authenticated]',clientId:identity.client_id,scopes:[SCOPE]}}).finally(()=>server.close());
+      // Where the time of a call goes, without what it says: the kind of request, the tool, when it came and how long it took here.
+      const m=[parsed].flat()[0];done.finally(()=>console.log(JSON.stringify({mcp:m?.method??req.method,...(m?.params?.name?{tool:String(m.params.name).slice(0,64)}:{}),at:began,ms:Date.now()-began}))).catch(()=>{});
       return await inTime(done,parsed?.id,/text\/event-stream/.test(req.headers.get('accept')??''),streamAfterMs);
     }catch(e){return json({error:'invalid_request'},400);}
   };
