@@ -1,3 +1,8 @@
+# Runtime 1.10.0-rc.10 / personal connector 0.8.9 candidate: experiments from any chat
+
+- `commander_compute` runs experiments on the GPU clusters of the owner through Switchyard, his broker, if it runs on the computer. Code travels as text or as a project folder; a sweep is one call; results, output and errors come back in the same call. Every client that has Commander has it, cloud chats included.
+- Without Switchyard the tool says so and does nothing.
+
 # Runtime 1.10.0-rc.9 / personal connector 0.8.8 candidate
 
 - The changes of 0.8.7 did not make a call over the front door faster: 1.33 s before, 1.41 s after, for a tiny command, measured from a cloud chat. The storage behind the front door is in the United States and takes most of the time. A reply is now stored in one step instead of three, and signs of life hold nobody up.

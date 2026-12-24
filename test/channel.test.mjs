@@ -279,9 +279,9 @@ test('real SQLite Durable Object and outbound agent reconcile duplicates, reconn
     const publicClient=await connectPublic('https://chatgpt.com/connector_platform_oauth_redirect');
     let claudeClient;
     try{
-      const names=(await publicClient.listTools()).tools.map(t=>t.name);assert.equal(names.length,36);assert.ok(names.includes('commander_brand_new'),'a new tool shows without publishing');
+      const names=(await publicClient.listTools()).tools.map(t=>t.name);assert.equal(names.length,37);assert.ok(names.includes('commander_brand_new'),'a new tool shows without publishing');
       assert.match(publicClient.getInstructions(),/^Words from the installed version\..*commander_connector_receipt/);assert.equal(publicClient.getServerVersion().version,'9.9.9');
-      assert.equal((await (await request(origin+'/health')).json()).version,'9.9.9');assert.equal((await http('/catalog',{})).tools.length,35);
+      assert.equal((await (await request(origin+'/health')).json()).version,'9.9.9');assert.equal((await http('/catalog',{})).tools.length,36);
       const empty=await publicClient.callTool({name:'commander_connector_receipt',arguments:{callId:'not-dispatched'}});assert.equal(empty.structuredContent.state,'unknown');
       const devices=await publicClient.callTool({name:'commander_devices',arguments:{}});assert.equal(devices.structuredContent.state,'completed');
       phase='authorized edits from independent clients';
