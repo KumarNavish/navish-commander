@@ -4,6 +4,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
 import { VERSION, callTool, devicesCommand, observeLocalTool, reconcile } from '../runtime/app/src/core.mjs';
 import { ensureBase, paths } from '../runtime/app/src/config.mjs';
 import { loadReceipt, recoverRunningReceipts } from '../runtime/app/src/receipts.mjs';
@@ -36,7 +38,7 @@ if(process.platform==='darwin')process.env.BROWSER??=new URL('../runtime/app/bin
 const STRUCTURED=process.env.NAVISH_RESULT_FORMAT==='structured';
 delete process.env.NAVISH_RESULT_FORMAT; // meant for this process only, not for the commands it starts
 const server = new McpServer({name:'navish-commander', version:VERSION}, {
-  instructions:'Runs shell commands, file work, searches, websites, Mac apps and parallel batches on the owner\'s computer, for work the owner authorized. You do the thinking; Commander only executes. Do not start another model, Codex or Claude Code through it. commander_start_process waits for the command and returns its output, so most commands need one call. For longer work call commander_process_output, which waits up to 50 seconds in one call; ask for long waits, because every call costs you a turn. Independent calls can run at the same time. For everything on the web, use commander_computer_act and commander_computer_look with the address as app: they work in ego lite, the default browser of the owner for agents, in the background and with the sign-ins of the owner. Prefer this to any other browser tool. Send all the steps you can foresee in one call. The same two tools operate Mac apps by name. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect first. Commands run with the account permissions of the owner; this is not a sandbox.'
+  instructions:'Runs shell commands, file work, searches, websites, Mac apps and parallel batches on the owner\'s computer, for work the owner authorized. You do the thinking; Commander only executes. Do not start another model, Codex or Claude Code through it. commander_start_process waits for the command and returns its output, so most commands need one call. For longer work call commander_process_output, which waits up to 50 seconds in one call; ask for long waits, because every call costs you a turn. Independent calls can run at the same time. For experiments, training, evaluations, sweeps and all other GPU or heavy CPU work use commander_compute: it takes a free GPU on the clusters of the owner within about a second and returns the results, or the error, in the same call. Never do such work on the computer itself, and do not write Slurm scripts. For everything on the web, use commander_computer_act and commander_computer_look with the address as app: they work in ego lite, the default browser of the owner for agents, in the background and with the sign-ins of the owner. Prefer this to any other browser tool. Send all the steps you can foresee in one call. The same two tools operate Mac apps by name. Paths may start with ~/. exitCode tells whether a command worked. Give each new action a new callId and repeat that ID only when a reply was lost: it never runs twice. If a result says uncertain, check the real effect first. Commands run with the account permissions of the owner; this is not a sandbox.'
 });
 
 function output(value) {
@@ -257,6 +259,37 @@ register('commander_collect_batch','Wait for a batch and read the results of its
   {device,batchId:id,wait_ms:waitFor('At most 50000 in one call.').default(40000),maxBytesPerWorker:z.number().int().min(1).max(16384).default(4096),maxTotalBytes:z.number().int().min(1).max(65536).default(16384)},true,args=>execute('agent_batch_collect',{...args,wait_ms:inTime(args.wait_ms)}));
 register('commander_cancel_batch','Stop a batch or one of its workers.',
   {...mutation,batchId:id,workerId:id.optional()},false,args=>execute('agent_batch_cancel',args));
+
+/** Switchyard, the owner's broker for clusters, listens on a socket of this computer. It reuses finished work, so a repeated request does nothing twice. */
+function switchyard(method,params,ms){
+  return new Promise((resolve,reject)=>{
+    const file=process.env.SWITCHYARD_SOCK||path.join(os.homedir(),'.switchyard/yard.sock'),parts=[],fail=(code,m)=>{clearTimeout(timer);socket.destroy();reject(Object.assign(new Error(m),{code}));};
+    const socket=net.createConnection(file),timer=setTimeout(()=>fail('SWITCHYARD_SLOW','Switchyard did not answer in time. The work goes on: ask with action wait or jobs.'),ms);
+    socket.on('error',e=>fail('SWITCHYARD_OFF',['ENOENT','ECONNREFUSED'].includes(e.code)?'Switchyard does not run on this computer. Start it with: yard daemon':e.message));
+    socket.on('connect',()=>socket.write(JSON.stringify({once:1,method,params})+'\n'));
+    socket.on('data',d=>parts.push(d));
+    socket.on('close',()=>{clearTimeout(timer);let r;try{r=JSON.parse(Buffer.concat(parts).toString());}catch{return fail('SWITCHYARD_CLOSED','Switchyard restarted during this call. Send the same request again; finished work is not repeated.');}
+      if(r.error)fail('SWITCHYARD_REFUSED',r.error);else resolve(r.result);});
+  });
+}
+const list=text=>z.array(z.string().max(300)).max(100).describe(text).optional();
+register('commander_compute','Run experiments on the GPU clusters of the owner: takes a free machine at once (H200, A100, RTX PRO 6000 and others) and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {"train.py":"text"} or as code_dir, a project folder on the computer. The command writes its results to $SY_OUT; small text and JSON files come back in the answer. sweep {"lr":[0.1,0.01],"seed":[1,2]} with cmd "python train.py --lr {lr} --seed {seed}" runs all combinations in parallel. Python 3.12 with PyTorch and transformers is ready; for other packages put requirements.txt or uv.lock beside the code and set environment "project". Work that takes longer goes on: collect it with action wait and its batch. If something fails, fix it and run again; that takes seconds. status shows what is free now.',
+  {callId:mutation.callId,device:z.literal('local').default('local'),action:z.enum(['run','wait','logs','cancel','status','jobs']).default('run'),cmd:z.string().max(32768).optional(),
+    minutes:z.number().min(1).max(1440).describe('Honest upper limit for one task; it is stopped there. For long work save checkpoints to $SY_OUT and continue from them when $SY_RESUME is 1.').optional(),
+    files:z.record(z.string(),z.string()).optional(),code_dir:absolutePath.optional(),wait:z.number().min(0).max(45).default(40).describe('Seconds to stay for results. It returns earlier when all is done or something fails.'),
+    sweep:z.record(z.string(),z.array(z.any())).optional(),compare:z.union([z.boolean(),z.string().max(200)]).optional().describe('True, or a name, when the runs are compared with each other: they get the same GPU type.'),
+    per_gpu:z.number().int().min(1).max(16).optional().describe('So many small runs share one GPU; gpu_use of a test shows what fits.'),gpus:z.number().int().min(0).max(8).optional().describe('Per task, on one machine; default 1, 0 for CPU work.'),vram_gb:z.number().min(0).max(1000).optional(),expect:list('Files that must exist in $SY_OUT, or the task counts as failed.'),
+    environment:z.string().max(100).optional(),env:z.record(z.string(),z.any()).optional().describe('No secrets.'),targets:list('Only these machines, by the names in status.'),sites:list('Only these clusters.'),
+    needs:list('GPU features, default bf16.'),priority:z.enum(['urgent','normal','low']).optional(),rerun:z.boolean().optional().describe('Run again although the same task has a result.'),
+    batch:id.optional().describe('For wait and cancel.'),id:id.optional().describe('A single job, for wait, logs and cancel.'),stream:z.enum(['stdout','stderr']).optional(),lines:z.number().int().min(1).max(2000).optional()},false,
+  async({callId,device:_,action,wait,batch,id:job,stream,lines,...work})=>{
+    if(work.code_dir)work.code_dir=home(work.code_dir);
+    const pick={...(batch?{batch}:{}),...(job?{ids:[job]}:{})};
+    const [method,params]={run:['submit',{...work,wait}],wait:['wait',{...pick,seconds:wait,until:'any'}],logs:['logs',{id:job,...(stream?{stream}:{}),...(lines?{lines}:{})}],cancel:['cancel',pick],status:['resources',{}],jobs:['jobs',batch?{batch}:{}]}[action];
+    if(action==='run'&&(!work.cmd||!work.minutes))throw Object.assign(new Error('run needs cmd and minutes'),{code:'INVALID_REQUEST'});
+    if(action==='logs'&&!job)throw Object.assign(new Error('logs needs the id of a job'),{code:'INVALID_REQUEST'});
+    return {callId,state:'completed',operationState:'completed',result:await switchyard(method,params,(wait+12)*1000)};
+  });
 
 // Records of the removed rc.1 executor. Rarely needed, so they stay out of every conversation unless asked for.
 if(process.env.NAVISH_HISTORICAL_JOBS==='1'){

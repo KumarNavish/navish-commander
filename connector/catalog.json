@@ -1,5 +1,5 @@
 {
-  "version": "1.10.0-rc.9",
+  "version": "1.10.0-rc.10",
   "tools": [
     {
       "name": "commander_devices",
@@ -1536,6 +1536,178 @@
         "required": [
           "callId",
           "batchId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "commander_compute",
+      "description": "Run experiments on the GPU clusters of the owner: takes a free machine at once (H200, A100, RTX PRO 6000 and others) and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {\"train.py\":\"text\"} or as code_dir, a project folder on the computer. The command writes its results to $SY_OUT; small text and JSON files come back in the answer. sweep {\"lr\":[0.1,0.01],\"seed\":[1,2]} with cmd \"python train.py --lr {lr} --seed {seed}\" runs all combinations in parallel. Python 3.12 with PyTorch and transformers is ready; for other packages put requirements.txt or uv.lock beside the code and set environment \"project\". Work that takes longer goes on: collect it with action wait and its batch. If something fails, fix it and run again; that takes seconds. status shows what is free now.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "callId": {
+            "type": "string",
+            "description": "New ID per action. Repeat one only after a lost reply; it never runs twice."
+          },
+          "device": {
+            "default": "local",
+            "type": "string",
+            "const": "local"
+          },
+          "action": {
+            "default": "run",
+            "type": "string",
+            "enum": [
+              "run",
+              "wait",
+              "logs",
+              "cancel",
+              "status",
+              "jobs"
+            ]
+          },
+          "cmd": {
+            "type": "string"
+          },
+          "minutes": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1440,
+            "description": "Honest upper limit for one task; it is stopped there. For long work save checkpoints to $SY_OUT and continue from them when $SY_RESUME is 1."
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "code_dir": {
+            "type": "string"
+          },
+          "wait": {
+            "default": 40,
+            "description": "Seconds to stay for results. It returns earlier when all is done or something fails.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 45
+          },
+          "sweep": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {}
+            }
+          },
+          "compare": {
+            "description": "True, or a name, when the runs are compared with each other: they get the same GPU type.",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "per_gpu": {
+            "description": "So many small runs share one GPU; gpu_use of a test shows what fits.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "gpus": {
+            "description": "Per task, on one machine; default 1, 0 for CPU work.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
+          },
+          "vram_gb": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "expect": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files that must exist in $SY_OUT, or the task counts as failed."
+          },
+          "environment": {
+            "type": "string"
+          },
+          "env": {
+            "description": "No secrets.",
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "targets": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only these machines, by the names in status."
+          },
+          "sites": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only these clusters."
+          },
+          "needs": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "GPU features, default bf16."
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "urgent",
+              "normal",
+              "low"
+            ]
+          },
+          "rerun": {
+            "description": "Run again although the same task has a result.",
+            "type": "boolean"
+          },
+          "batch": {
+            "description": "For wait and cancel.",
+            "type": "string"
+          },
+          "id": {
+            "description": "A single job, for wait, logs and cancel.",
+            "type": "string"
+          },
+          "stream": {
+            "type": "string",
+            "enum": [
+              "stdout",
+              "stderr"
+            ]
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          }
+        },
+        "required": [
+          "callId"
         ],
         "additionalProperties": false
       },
