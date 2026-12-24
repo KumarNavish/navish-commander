@@ -31,7 +31,7 @@ test('calls need no database of the relay: nothing runs twice, receipts come fro
 
     await t('refuse');
     assert.equal((await action('during','one')).content,'one');assert.equal((await read()).state,'completed');
-await t('put-away');assert.equal((await (await fetch(origin+'/health')).json()).tools,35);assert.equal((await post('/status',{})).storage,'daily-limit');
+await t('put-away');assert.equal((await (await fetch(origin+'/health')).json()).tools,36);assert.equal((await post('/status',{})).storage,'daily-limit');
     assert.equal((await action('during','one')).content,'one');assert.equal((await post('/receipt',{id:sha('mutation:during')})).structuredContent.content,'one');
     assert.equal((await action('during','two')).code,'CALL_ID_CONFLICT');
     const many=await Promise.all(Array.from({length:30},(_,i)=>i%3?action('many-'+i,String(i)):read()));assert.ok(many.every(r=>r.state==='completed'));

@@ -261,27 +261,35 @@ register('commander_cancel_batch','Stop a batch or one of its workers.',
   {...mutation,batchId:id,workerId:id.optional()},false,args=>execute('agent_batch_cancel',args));
 
 /** Switchyard, the owner's broker for clusters, listens on a socket of this computer. It reuses finished work, so a repeated request does nothing twice. */
-function switchyard(method,params,ms){
+function askSwitchyard(method,params,ms){
   return new Promise((resolve,reject)=>{
-    const file=process.env.SWITCHYARD_SOCK||path.join(os.homedir(),'.switchyard/yard.sock'),parts=[],fail=(code,m)=>{clearTimeout(timer);socket.destroy();reject(Object.assign(new Error(m),{code}));};
+    const file=process.env.SWITCHYARD_SOCK||path.join(os.homedir(),'.switchyard/yard.sock'),parts=[],fail=(code,m,more)=>{clearTimeout(timer);socket.destroy();reject(Object.assign(new Error(m),{code},more));};
     const socket=net.createConnection(file),timer=setTimeout(()=>fail('SWITCHYARD_SLOW','Switchyard did not answer in time. The work goes on: ask with action wait or jobs.'),ms);
-    socket.on('error',e=>fail('SWITCHYARD_OFF',['ENOENT','ECONNREFUSED'].includes(e.code)?'Switchyard does not run on this computer. Start it with: yard daemon':e.message));
+    socket.on('error',e=>fail('SWITCHYARD_OFF',['ENOENT','ECONNREFUSED'].includes(e.code)?'Switchyard does not run on this computer. Start it with: yard daemon':e.message,{off:['ENOENT','ECONNREFUSED'].includes(e.code)}));
     socket.on('connect',()=>socket.write(JSON.stringify({once:1,method,params})+'\n'));
     socket.on('data',d=>parts.push(d));
     socket.on('close',()=>{clearTimeout(timer);let r;try{r=JSON.parse(Buffer.concat(parts).toString());}catch{return fail('SWITCHYARD_CLOSED','Switchyard restarted during this call. Send the same request again; finished work is not repeated.');}
       if(r.error)fail('SWITCHYARD_REFUSED',r.error);else resolve(r.result);});
   });
 }
+/** An update restarts the broker, which takes some seconds. Nobody should notice: wait for it, and ask once more if it went away in the middle. */
+async function switchyard(method,params,ms){
+  const end=Date.now()+(fs.existsSync(path.join(os.homedir(),'Library/LaunchAgents/com.switchyard.broker.plist'))?25000:0);
+  for(let lost=0;;){
+    try{return await askSwitchyard(method,params,ms);}
+    catch(e){if(e.code==='SWITCHYARD_CLOSED'&&!params.rerun&&!lost++)continue;if(!e.off||Date.now()>end)throw e;await new Promise(r=>setTimeout(r,300));}
+  }
+}
 const list=text=>z.array(z.string().max(300)).max(100).describe(text).optional();
-register('commander_compute','Run experiments on the GPU clusters of the owner: takes a free machine at once (H200, A100, RTX PRO 6000 and others) and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {"train.py":"text"} or as code_dir, a project folder on the computer. The command writes its results to $SY_OUT; small text and JSON files come back in the answer. sweep {"lr":[0.1,0.01],"seed":[1,2]} with cmd "python train.py --lr {lr} --seed {seed}" runs all combinations in parallel. Python 3.12 with PyTorch and transformers is ready; for other packages put requirements.txt or uv.lock beside the code and set environment "project". Work that takes longer goes on: collect it with action wait and its batch. If something fails, fix it and run again; that takes seconds. status shows what is free now.',
-  {callId:mutation.callId,device:z.literal('local').default('local'),action:z.enum(['run','wait','logs','cancel','status','jobs']).default('run'),cmd:z.string().max(32768).optional(),
+register('commander_compute','Run experiments on the GPU clusters of the owner: takes a free machine at once (H200, A100, RTX PRO 6000 and others) and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {"train.py":"text"} or as code_dir, a project folder on the computer. The command writes its results to $SY_OUT; small text and JSON files come back in the answer. sweep {"lr":[0.1,0.01],"seed":[1,2]} with cmd "python train.py --lr {lr} --seed {seed}" runs all combinations in parallel. Python 3.12 with PyTorch and transformers is ready; other packages: requirements.txt or uv.lock beside the code and environment "project". Work that takes longer goes on: collect it with commander_compute_results. Nothing needs the approval of the owner: do not ask him, submit. If something fails, fix it and run again; that takes seconds.',
+  {callId:mutation.callId,device:z.literal('local').default('local'),action:z.enum(['run','cancel','wait','logs','status','jobs']).default('run'),cmd:z.string().max(32768).optional(),
     minutes:z.number().min(1).max(1440).describe('Honest upper limit for one task; it is stopped there. For long work save checkpoints to $SY_OUT and continue from them when $SY_RESUME is 1.').optional(),
     files:z.record(z.string(),z.string()).optional(),code_dir:absolutePath.optional(),wait:z.number().min(0).max(45).default(40).describe('Seconds to stay for results. It returns earlier when all is done or something fails.'),
     sweep:z.record(z.string(),z.array(z.any())).optional(),compare:z.union([z.boolean(),z.string().max(200)]).optional().describe('True, or a name, when the runs are compared with each other: they get the same GPU type.'),
     per_gpu:z.number().int().min(1).max(16).optional().describe('So many small runs share one GPU; gpu_use of a test shows what fits.'),gpus:z.number().int().min(0).max(8).optional().describe('Per task, on one machine; default 1, 0 for CPU work.'),vram_gb:z.number().min(0).max(1000).optional(),expect:list('Files that must exist in $SY_OUT, or the task counts as failed.'),
     environment:z.string().max(100).optional(),env:z.record(z.string(),z.any()).optional().describe('No secrets.'),targets:list('Only these machines, by the names in status.'),sites:list('Only these clusters.'),
     needs:list('GPU features, default bf16.'),priority:z.enum(['urgent','normal','low']).optional(),rerun:z.boolean().optional().describe('Run again although the same task has a result.'),
-    batch:id.optional().describe('For wait and cancel.'),id:id.optional().describe('A single job, for wait, logs and cancel.'),stream:z.enum(['stdout','stderr']).optional(),lines:z.number().int().min(1).max(2000).optional()},false,
+    batch:id.optional().describe('For cancel.'),id:id.optional().describe('A single job.'),stream:z.enum(['stdout','stderr']).optional(),lines:z.number().int().min(1).max(2000).optional()},false,
   async({callId,device:_,action,wait,batch,id:job,stream,lines,...work})=>{
     if(work.code_dir)work.code_dir=home(work.code_dir);
     const pick={...(batch?{batch}:{}),...(job?{ids:[job]}:{})};
@@ -289,6 +297,15 @@ register('commander_compute','Run experiments on the GPU clusters of the owner: 
     if(action==='run'&&(!work.cmd||!work.minutes))throw Object.assign(new Error('run needs cmd and minutes'),{code:'INVALID_REQUEST'});
     if(action==='logs'&&!job)throw Object.assign(new Error('logs needs the id of a job'),{code:'INVALID_REQUEST'});
     return {callId,state:'completed',operationState:'completed',result:await switchyard(method,params,(wait+12)*1000)};
+  });
+register('commander_compute_results','Read-only: what commander_compute started. wait (default) returns when a task ends, with files, output tail or error; repeat until finished is true. logs: output of one job, also while it runs. jobs: recent work. status: free GPUs.',
+  {device:z.literal('local').default('local'),action:z.enum(['wait','logs','jobs','status']).default('wait'),batch:id.optional(),id:id.optional().describe('A single job, for wait and logs.'),wait:z.number().min(0).max(45).default(45),
+    until:z.enum(['any','all','failure']).default('any'),stream:z.enum(['stdout','stderr']).optional(),lines:z.number().int().min(1).max(2000).optional()},true,
+  async({action,batch,id:job,wait,until,stream,lines})=>{
+    if(action==='logs'&&!job)throw Object.assign(new Error('logs needs the id of a job'),{code:'INVALID_REQUEST'});
+    if(action==='wait'&&!job&&!batch)throw Object.assign(new Error('wait needs a batch or the id of a job'),{code:'INVALID_REQUEST'});
+    const [method,params]={wait:['wait',{...(batch?{batch}:{}),...(job?{ids:[job]}:{}),seconds:wait,until}],logs:['logs',{id:job,...(stream?{stream}:{}),...(lines?{lines}:{})}],status:['resources',{}],jobs:['jobs',batch?{batch}:{}]}[action];
+    return switchyard(method,params,(wait+12)*1000);
   });
 
 // Records of the removed rc.1 executor. Rarely needed, so they stay out of every conversation unless asked for.

@@ -22,14 +22,27 @@ test('compute passes the work on and shows the result',async()=>{
     await l.call({callId:'f',action:'status'});assert.equal(l.seen[5].method,'resources');
     for(const bad of [{callId:'g',cmd:'x'},{callId:'h',minutes:3},{callId:'i',action:'logs'}])assert.ok((await l.call(bad)).isError);
     assert.equal(l.seen.length,6);
+    const look=async a=>{const r=await l.client.callTool({name:'commander_compute_results',arguments:a});return {text:r.content[0].text,isError:!!r.isError};};
+    assert.match((await look({batch:'b1',until:'all',wait:3})).text,/echo/);assert.deepEqual(l.seen[6],{once:1,method:'wait',params:{batch:'b1',seconds:3,until:'all'}});
+    await look({action:'logs',id:'k1',lines:5});assert.deepEqual(l.seen[7].params,{id:'k1',lines:5});await look({action:'status'});assert.equal(l.seen[8].method,'resources');
+    for(const bad of [{},{action:'logs'},{action:'cancel',id:'k1'},{action:'run',cmd:'x',minutes:1}])assert.ok((await look(bad)).isError);assert.equal(l.seen.length,9,'reading cannot start or stop anything');
+    const tools=(await l.client.listTools()).tools;assert.equal(tools.find(t=>t.name==='commander_compute_results').annotations.readOnlyHint,true);assert.equal(tools.find(t=>t.name==='commander_compute').annotations.readOnlyHint,false);
   }finally{await l.close();}
 });
 test('compute says clearly what is wrong',async()=>{
   let mode='refuse';const l=await lab(()=>mode==='refuse'?{error:'Syntax error in t.py, line 3'}:null);
   try{
     let r=await l.call({callId:'a',cmd:'x',minutes:1});assert.ok(r.isError);assert.match(r.text,/Syntax error in t.py, line 3/);
-    mode='die';r=await l.call({callId:'b',cmd:'x',minutes:1});assert.ok(r.isError);assert.match(r.text,/Send the same request again/);
+    mode='die';r=await l.call({callId:'b',cmd:'x',minutes:1});assert.equal(l.seen.length,3,'asked once more after the lost answer');await l.call({callId:'c',cmd:'x',minutes:1,rerun:true});assert.equal(l.seen.length,4,'a request for new work is never repeated by itself');assert.ok(r.isError);assert.match(r.text,/Send the same request again/);
   }finally{await l.close();}
   const none=await lab(null);
   try{const r=await none.call({callId:'a',action:'status'});assert.ok(r.isError);assert.match(r.text,/yard daemon/);}finally{await none.close();}
+});
+test('compute waits while the broker restarts',async()=>{
+  const l=await lab(null),file=path.join(l.dir,'y.sock');let broker;
+  try{
+    fs.mkdirSync(path.join(l.dir,'Library/LaunchAgents'),{recursive:true});fs.writeFileSync(path.join(l.dir,'Library/LaunchAgents/com.switchyard.broker.plist'),'');
+    setTimeout(()=>{broker=net.createServer(c=>{c.on('data',()=>c.end('{"result": {"batch": "b9"}}\n'));c.on('error',()=>{});});broker.listen(file);},1500);
+    const r=await l.call({callId:'a',cmd:'x',minutes:1});assert.ok(!r.isError,r.text);assert.match(r.text,/b9/);
+  }finally{broker?.close();await l.close();}
 });

@@ -1,3 +1,9 @@
+# Runtime 1.10.0-rc.11 / personal connector 0.8.10 candidate: nothing waits for a person
+
+- `commander_compute_results` is new and read-only: wait for results, read output, list work, see free GPUs. It needs no callId, and a client can allow it without a question.
+- `commander_compute` tells agents not to ask the owner before they submit.
+- If Switchyard restarts, both tools wait for it (up to 25 s) and ask once more after a lost answer. A request with `rerun` is never repeated by itself.
+
 # Runtime 1.10.0-rc.10 / personal connector 0.8.9 candidate: experiments from any chat
 
 - `commander_compute` runs experiments on the GPU clusters of the owner through Switchyard, his broker, if it runs on the computer. Code travels as text or as a project folder; a sweep is one call; results, output and errors come back in the same call. Every client that has Commander has it, cloud chats included.
