@@ -170,7 +170,7 @@ test('the tool list is small and the old executor tools are gone',async()=>{
   const l=await lab();
   try{
     const {tools}=await l.client.listTools(),size=JSON.stringify(tools).length;
-    assert.ok(!tools.some(t=>/_jobs?(_|$)/.test(t.name)));assert.ok(size<36500,'tool list has '+size+' characters');
+    assert.ok(!tools.some(t=>/_jobs?(_|$)/.test(t.name)));assert.ok(size<37000,'tool list has '+size+' characters');
   }finally{await l.close();}
 });
 test('text helpers keep content intact',()=>{

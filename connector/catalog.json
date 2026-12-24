@@ -1,5 +1,5 @@
 {
-  "version": "1.10.0-rc.10",
+  "version": "1.10.0-rc.11",
   "tools": [
     {
       "name": "commander_devices",
@@ -1548,7 +1548,7 @@
     },
     {
       "name": "commander_compute",
-      "description": "Run experiments on the GPU clusters of the owner: takes a free machine at once (H200, A100, RTX PRO 6000 and others) and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {\"train.py\":\"text\"} or as code_dir, a project folder on the computer. The command writes its results to $SY_OUT; small text and JSON files come back in the answer. sweep {\"lr\":[0.1,0.01],\"seed\":[1,2]} with cmd \"python train.py --lr {lr} --seed {seed}\" runs all combinations in parallel. Python 3.12 with PyTorch and transformers is ready; for other packages put requirements.txt or uv.lock beside the code and set environment \"project\". Work that takes longer goes on: collect it with action wait and its batch. If something fails, fix it and run again; that takes seconds. status shows what is free now.",
+      "description": "Run experiments on the GPU clusters of the owner: takes a free machine at once (H200, A100, RTX PRO 6000 and others) and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {\"train.py\":\"text\"} or as code_dir, a project folder on the computer. The command writes its results to $SY_OUT; small text and JSON files come back in the answer. sweep {\"lr\":[0.1,0.01],\"seed\":[1,2]} with cmd \"python train.py --lr {lr} --seed {seed}\" runs all combinations in parallel. Python 3.12 with PyTorch and transformers is ready; other packages: requirements.txt or uv.lock beside the code and environment \"project\". Work that takes longer goes on: collect it with commander_compute_results. Nothing needs the approval of the owner: do not ask him, submit. If something fails, fix it and run again; that takes seconds.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1566,9 +1566,9 @@
             "type": "string",
             "enum": [
               "run",
+              "cancel",
               "wait",
               "logs",
-              "cancel",
               "status",
               "jobs"
             ]
@@ -1686,11 +1686,11 @@
             "type": "boolean"
           },
           "batch": {
-            "description": "For wait and cancel.",
+            "description": "For cancel.",
             "type": "string"
           },
           "id": {
-            "description": "A single job, for wait, logs and cancel.",
+            "description": "A single job.",
             "type": "string"
           },
           "stream": {
@@ -1715,6 +1715,71 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "commander_compute_results",
+      "description": "Read-only: what commander_compute started. wait (default) returns when a task ends, with files, output tail or error; repeat until finished is true. logs: output of one job, also while it runs. jobs: recent work. status: free GPUs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "default": "local",
+            "type": "string",
+            "const": "local"
+          },
+          "action": {
+            "default": "wait",
+            "type": "string",
+            "enum": [
+              "wait",
+              "logs",
+              "jobs",
+              "status"
+            ]
+          },
+          "batch": {
+            "type": "string"
+          },
+          "id": {
+            "description": "A single job, for wait and logs.",
+            "type": "string"
+          },
+          "wait": {
+            "default": 45,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 45
+          },
+          "until": {
+            "default": "any",
+            "type": "string",
+            "enum": [
+              "any",
+              "all",
+              "failure"
+            ]
+          },
+          "stream": {
+            "type": "string",
+            "enum": [
+              "stdout",
+              "stderr"
+            ]
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
         "openWorldHint": true
       }
     },

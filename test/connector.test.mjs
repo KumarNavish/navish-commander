@@ -51,7 +51,7 @@ test('Claude, native loopback and owner-configured clients share the authenticat
         requestInit:{headers:{authorization:'Bearer '+token.access_token,origin:redirect.origin}},
         fetch:(url,init)=>handle(new Request(url,init))
       }));
-      assert.equal((await client.listTools()).tools.length,36);
+      assert.equal((await client.listTools()).tools.length,37);
     }finally{await client.close();}
   }
   const a=createAuth(c);
@@ -94,7 +94,7 @@ test('HTTP MCP enforces auth while supporting actual SDK initialization and cata
   });
   try{
     await client.connect(transport);
-    const list=await client.listTools();assert.equal(list.tools.length,36);
+    const list=await client.listTools();assert.equal(list.tools.length,37);
     assert.equal(list.tools.find(t=>t.name==='commander_write_file').annotations.readOnlyHint,false);
     const offline=await client.callTool({name:'commander_devices',arguments:{}});
     assert.equal(offline.structuredContent.code,'MAC_AGENT_OFFLINE');assert.equal(offline.structuredContent.dispatched,false);
