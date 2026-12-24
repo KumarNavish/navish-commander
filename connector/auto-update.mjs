@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';
 import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';import {setTimeout as sleep} from 'node:timers/promises';
+import {daily} from './clean.mjs';
 const home=os.homedir(),base=process.env.NAVISH_UPDATE_BASE||path.join(home,'.local/share/navish-chatgpt-connector'),repo=process.env.NAVISH_UPDATE_REPO||path.join(home,'.local/share/navish-commander-src');
 const file=path.join(base,'auto-update.json'),lock=path.join(base,'auto-update.lock'),now=process.argv.includes('--now');
 const read=f=>{try{return JSON.parse(fs.readFileSync(f,'utf8'));}catch{return {};}},say=m=>console.log(JSON.stringify({at:new Date().toISOString(),...m}));
@@ -16,6 +17,8 @@ const step=m=>{if(now)console.error(m);};
 const run=(cmd,args,o={})=>spawnSync(cmd,args,{encoding:'utf8',timeout:120000,cwd:repo,env:{...process.env,GIT_TERMINAL_PROMPT:'0',NAVISH_UPDATER:'1'},...o}),git=(...a)=>{const r=run('git',a);return r.status===0?r.stdout.trim():null;};
 const save=s=>{fs.writeFileSync(file+'.new',JSON.stringify(s,null,2));fs.renameSync(file+'.new',file);};
 async function main(){
+  // Once a day, also when GitHub is not reachable. A problem there never keeps an update away.
+  try{const r=daily({base,state:process.env.NAVISH_STATE_DIR||path.join(home,'.local/state/navish-commander')});if(r&&Object.keys(r.removed).length)say({state:'cleaned',removed:r.removed,seconds:r.seconds});}catch(e){say({state:'not-cleaned',why:e.message});}
   const s=read(file),remote=git('ls-remote','origin','refs/heads/main')?.split(/\s/)[0];
   if(!/^[a-f0-9]{40}$/.test(remote??'')){if(now)say({state:'github-not-reached'});return;}
   if(remote===s.installed||!now&&(remote===s.older||remote===s.failed&&!(s.again&&Date.now()>=s.again))){if(now)say({state:'up-to-date',version:s.version});return;}
