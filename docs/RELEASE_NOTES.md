@@ -1,3 +1,8 @@
+# Daily clean-up (runtime 1.10.0-rc.11)
+
+- Commander removes its own leftovers once a day, whoever uses it: finished sessions after 14 days, finished receipts, searches and batches after 30 days, and old versions of itself. It is a plain program (`connector/clean.mjs`) that the updater starts; it needs no model and no tokens.
+- What still runs, what ended with an uncertain outcome, the installed version, the one before it and the three newest always stay. A `callId` is therefore remembered for 30 days.
+
 # Runtime 1.10.0-rc.11 / personal connector 0.8.10 candidate: nothing waits for a person
 
 - `commander_compute_results` is new and read-only: wait for results, read output, list work, see free GPUs. It needs no callId, and a client can allow it without a question.
