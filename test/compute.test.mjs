@@ -15,7 +15,7 @@ test('compute passes the work on and shows the result',async()=>{
     const r=await l.call({callId:'a',cmd:'python t.py --lr {lr}',minutes:5,files:{'t.py':'print("ü")\n'},sweep:{lr:[0.1,'x']},compare:true,code_dir:undefined});
     assert.ok(!r.isError);assert.match(r.text,/loss/);assert.match(r.text,/ü done/);
     assert.deepEqual(l.seen[0],{once:1,method:'submit',params:{cmd:'python t.py --lr {lr}',minutes:5,files:{'t.py':'print("ü")\n'},sweep:{lr:[0.1,'x']},compare:true,wait:40}});
-    await l.call({callId:'b',cmd:'x',minutes:10080,code_dir:'~/p',wait:0,data:['studio:/scratch/$USER/a.npz'],pausable:true});assert.equal(l.seen[1].params.code_dir,l.dir+'/p');assert.equal(l.seen[1].params.wait,0);assert.deepEqual([l.seen[1].params.data,l.seen[1].params.pausable],[['studio:/scratch/$USER/a.npz'],true]);
+    await l.call({callId:'b',cmd:'x',minutes:10080,code_dir:'~/p',wait:0,data:['studio:/scratch/$USER/a.npz'],pausable:true,after:['b0'],backup:true});assert.deepEqual([l.seen[1].params.after,l.seen[1].params.backup],[['b0'],true]);assert.equal(l.seen[1].params.code_dir,l.dir+'/p');assert.equal(l.seen[1].params.wait,0);assert.deepEqual([l.seen[1].params.data,l.seen[1].params.pausable],[['studio:/scratch/$USER/a.npz'],true]);
     await l.call({callId:'c',action:'wait',batch:'b1',wait:5});assert.deepEqual(l.seen[2].params,{batch:'b1',seconds:5,until:'any'});
     await l.call({callId:'d',action:'logs',id:'k1',stream:'stdout'});assert.deepEqual(l.seen[3],{once:1,method:'logs',params:{id:'k1',stream:'stdout'}});
     await l.call({callId:'e',action:'cancel',id:'k1'});assert.deepEqual(l.seen[4].params,{ids:['k1']});
@@ -24,6 +24,7 @@ test('compute passes the work on and shows the result',async()=>{
     assert.equal(l.seen.length,6);
     const look=async a=>{const r=await l.client.callTool({name:'commander_compute_results',arguments:a});return {text:r.content[0].text,isError:!!r.isError};};
     assert.match((await look({batch:'b1',until:'all',wait:3})).text,/echo/);assert.deepEqual(l.seen[6],{once:1,method:'wait',params:{batch:'b1',seconds:3,until:'all'}});
+    await look({batch:['b1','b2'],into:'~/r',wait:3});assert.deepEqual(l.seen.splice(7,1)[0].params,{batch:['b1','b2'],seconds:3,until:'any',into:l.dir+'/r'});
     await look({action:'logs',id:'k1',lines:5});assert.deepEqual(l.seen[7].params,{id:'k1',lines:5});await look({action:'status'});assert.equal(l.seen[8].method,'resources');
     for(const bad of [{},{action:'logs'},{action:'cancel',id:'k1'},{action:'run',cmd:'x',minutes:1}])assert.ok((await look(bad)).isError);assert.equal(l.seen.length,9,'reading cannot start or stop anything');
     const tools=(await l.client.listTools()).tools;assert.equal(tools.find(t=>t.name==='commander_compute_results').annotations.readOnlyHint,true);assert.equal(tools.find(t=>t.name==='commander_compute').annotations.readOnlyHint,false);

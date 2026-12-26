@@ -1,6 +1,6 @@
 {
-  "version": "0.8.11",
-  "runtimeVersion": "1.10.0-rc.12",
+  "version": "0.8.12",
+  "runtimeVersion": "1.10.0-rc.13",
   "status": "evaluation-candidate",
-  "sourceSha256": "e37e363fc94dc901d40bb5aa5d076f84561ebce6c5c98cc96551a6fdc4af2e9c"
+  "sourceSha256": "ab4071043b19ed3c86d78fe1475f7297b2fdc55c2ec2040eddc9e8192493146e"
 }
