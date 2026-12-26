@@ -1,3 +1,8 @@
+# Runtime 1.10.0-rc.13 / personal connector 0.8.12 candidate: the waiting is done by Switchyard
+
+- `commander_compute`: `after` names batches that must succeed first. The next step is sent together with the first one, starts by itself and finds the result folders in `$SY_AFTER`. `backup` allows a second run of a slow last task on a faster GPU.
+- `commander_compute_results`: `batch` takes several batches, and `into` puts all result files into one folder.
+
 # Runtime 1.10.0-rc.12 / personal connector 0.8.11 candidate: the whole of Switchyard from any chat
 
 - `commander_compute` has two more fields. `data` names files that lie on one cluster; Switchyard copies them to the others, so that more GPUs can take the work. `pausable` lets a run that saves checkpoints use every idle GPU.
