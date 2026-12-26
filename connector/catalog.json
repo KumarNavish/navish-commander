@@ -1,5 +1,5 @@
 {
-  "version": "1.10.0-rc.11",
+  "version": "1.10.0-rc.12",
   "tools": [
     {
       "name": "commander_devices",
@@ -1548,7 +1548,7 @@
     },
     {
       "name": "commander_compute",
-      "description": "Run experiments on the GPU clusters of the owner: takes a free machine at once (H200, A100, RTX PRO 6000 and others) and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {\"train.py\":\"text\"} or as code_dir, a project folder on the computer. The command writes its results to $SY_OUT; small text and JSON files come back in the answer. sweep {\"lr\":[0.1,0.01],\"seed\":[1,2]} with cmd \"python train.py --lr {lr} --seed {seed}\" runs all combinations in parallel. Python 3.12 with PyTorch and transformers is ready; other packages: requirements.txt or uv.lock beside the code and environment \"project\". Work that takes longer goes on: collect it with commander_compute_results. Nothing needs the approval of the owner: do not ask him, submit. If something fails, fix it and run again; that takes seconds.",
+      "description": "Run experiments on the GPU clusters of the owner: takes a free GPU at once and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {\"train.py\":\"text\"} or as code_dir, a project folder. The command writes its results to $SY_OUT; small files come back in the answer. sweep {\"lr\":[0.1,0.01],\"seed\":[1,2]} with cmd \"python train.py --lr {lr} --seed {seed}\" runs all combinations. Python 3.12 with PyTorch and transformers is ready; other packages: requirements.txt or uv.lock beside the code and environment \"project\". Longer work goes on: collect it with commander_compute_results. Nothing needs the approval of the owner: do not ask him, submit. If something fails, fix it and run again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1579,8 +1579,8 @@
           "minutes": {
             "type": "number",
             "minimum": 1,
-            "maximum": 1440,
-            "description": "Honest upper limit for one task; it is stopped there. For long work save checkpoints to $SY_OUT and continue from them when $SY_RESUME is 1."
+            "maximum": 10080,
+            "description": "Estimate for one task; a run that still works goes on. For long work save checkpoints to $SY_OUT and continue from them when $SY_RESUME is 1."
           },
           "files": {
             "type": "object",
@@ -1593,7 +1593,7 @@
           },
           "wait": {
             "default": 40,
-            "description": "Seconds to stay for results. It returns earlier when all is done or something fails.",
+            "description": "Seconds to stay for results; less when all is done or something fails.",
             "type": "number",
             "minimum": 0,
             "maximum": 45
@@ -1606,7 +1606,7 @@
             }
           },
           "compare": {
-            "description": "True, or a name, when the runs are compared with each other: they get the same GPU type.",
+            "description": "True, or a name, when runs are compared: they get the same GPU type.",
             "anyOf": [
               {
                 "type": "boolean"
@@ -1623,7 +1623,7 @@
             "maximum": 16
           },
           "gpus": {
-            "description": "Per task, on one machine; default 1, 0 for CPU work.",
+            "description": "Per task; default 1, 0 for CPU work.",
             "type": "integer",
             "minimum": 0,
             "maximum": 8
@@ -1664,6 +1664,18 @@
               "type": "string"
             },
             "description": "Only these clusters."
+          },
+          "data": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files on a cluster that the program reads, instead of sites: studio:/scratch/$USER/dir/file. They are copied to the others, so more GPUs join."
+          },
+          "pausable": {
+            "description": "True if the code continues from its checkpoints.",
+            "type": "boolean"
           },
           "needs": {
             "maxItems": 100,

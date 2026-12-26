@@ -1,3 +1,8 @@
+# Runtime 1.10.0-rc.12 / personal connector 0.8.11 candidate: the whole of Switchyard from any chat
+
+- `commander_compute` has two more fields. `data` names files that lie on one cluster; Switchyard copies them to the others, so that more GPUs can take the work. `pausable` lets a run that saves checkpoints use every idle GPU.
+- `minutes` goes up to 10080 (7 days, before: 1440) and is an estimate: Switchyard no longer stops a run that works.
+
 # Daily clean-up (runtime 1.10.0-rc.11)
 
 - Commander removes its own leftovers once a day, whoever uses it: finished sessions after 14 days, finished receipts, searches and batches after 30 days, and old versions of itself. It is a plain program (`connector/clean.mjs`) that the updater starts; it needs no model and no tokens.
