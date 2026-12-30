@@ -1,5 +1,5 @@
 {
-  "version": "1.10.0-rc.14",
+  "version": "1.10.0-rc.15",
   "tools": [
     {
       "name": "commander_devices",
@@ -1532,7 +1532,7 @@
     },
     {
       "name": "commander_compute",
-      "description": "Run experiments on the GPU clusters of the owner: takes a free GPU at once and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {\"train.py\":\"text\"} or as code_dir, a project folder. The command writes its results to $SY_OUT; small files come back in the answer. sweep {\"lr\":[0.1,0.01],\"seed\":[1,2]} with cmd \"python train.py --lr {lr} --seed {seed}\" runs all combinations. Python 3.12 with PyTorch and transformers is ready; other packages: requirements.txt or uv.lock beside the code and environment \"project\". Longer work goes on: collect it with commander_compute_results. Nothing needs the approval of the owner: do not ask him, submit. If something fails, fix it and run again.",
+      "description": "Run experiments on the GPU clusters of the owner: takes a free GPU at once and returns results, output tail or error in this call. action run (default): cmd and minutes, with the code as files {\"train.py\":\"text\"} or as code_dir, a project folder. The command writes its results to $SY_OUT; small files come back in the answer. sweep {\"lr\":[0.1,0.01],\"seed\":[1,2]} with cmd \"python train.py --lr {lr} --seed {seed}\" runs all combinations. Python 3.12 with PyTorch and transformers is ready; other packages: requirements.txt or uv.lock beside the code and environment \"project\". Longer work goes on: collect it with commander_compute_results. The same call with other settings changes tasks that wait. Nothing needs the approval of the owner: submit. If something fails, fix it and run again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1563,7 +1563,7 @@
           "minutes": {
             "type": "number",
             "minimum": 1,
-            "description": "Estimate for one task, up to 7 days, with pausable also more; a run that works goes on. For long work save checkpoints to $SY_OUT and continue when $SY_RESUME is 1."
+            "description": "Estimate for one task; keep it for runs of the same kind, soon their real time is used. A run that works goes on. Long work: save checkpoints to $SY_OUT, continue when $SY_RESUME is 1."
           },
           "files": {
             "type": "object",
@@ -1589,14 +1589,14 @@
             }
           },
           "compare": {
-            "description": "True, or a name, when runs are compared: they get the same GPU type.",
+            "description": "True or a name if runs are compared: same GPU type for all.",
             "type": [
               "boolean",
               "string"
             ]
           },
           "per_gpu": {
-            "description": "So many small runs share one GPU; gpu_use of a test shows what fits.",
+            "description": "Leave out: the best number is measured. 1 only to measure speed.",
             "type": "integer",
             "minimum": 1
           },
@@ -1645,14 +1645,14 @@
             "items": {
               "type": "string"
             },
-            "description": "Files on a cluster that the program reads, instead of sites: studio:/scratch/$USER/dir/file. Copied to the others, so more GPUs join."
+            "description": "Files on a cluster that the program reads, instead of sites: studio:/scratch/$USER/dir/file. Copied to the others."
           },
           "after": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Batches that must succeed first; their result folders are in $SY_AFTER, separated by \":\". Send the next step at once, it starts by itself."
+            "description": "Batches that must succeed first; their result folders are in $SY_AFTER, separated by \":\". Send the next step at once."
           },
           "backup": {
             "description": "A slow last run gets a second one on a faster GPU. Only if runs write just to $SY_OUT.",

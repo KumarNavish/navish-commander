@@ -1,3 +1,10 @@
+# Runtime 1.10.0-rc.15 / personal connector 0.8.12 candidate: the compute form no longer asks agents to guess
+
+- `per_gpu` is best left out: Switchyard now measures with how many runs on one GPU a program finishes the most work. The old text asked agents to choose a number, and most chose one that was too low.
+- `minutes`: after a few finished runs their real time is used, so the same kind of run keeps the same estimate.
+- The same call again with other `minutes`, `per_gpu`, `priority`, `sites` or `targets` changes the tasks that still wait. They keep their batch and their place in line.
+- Only texts changed; the hosted part is unchanged.
+
 # Runtime 1.10.0-rc.14 / personal connector 0.8.12 candidate: no limits of our own for compute
 
 - `commander_compute` and `commander_compute_results` no longer refuse what Switchyard would accept: more than 16 runs on one GPU (`per_gpu`), more than 7 days in all for a run that can pause, more than 100 entries in `data`, `expect` or `after`, more than 200 batches in one question, long commands. Switchyard knows the clusters, checks every request and says what is wrong.

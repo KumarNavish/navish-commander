@@ -1,6 +1,6 @@
 {
   "name": "navish-commander",
-  "version": "1.10.0-rc.14",
+  "version": "1.10.0-rc.15",
   "description": "Durable local execution and recoverable parallel worker batches over MCP.",
   "author": {
     "name": "KumarNavish"
