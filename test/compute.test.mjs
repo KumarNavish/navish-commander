@@ -30,6 +30,22 @@ test('compute passes the work on and shows the result',async()=>{
     const tools=(await l.client.listTools()).tools;assert.equal(tools.find(t=>t.name==='commander_compute_results').annotations.readOnlyHint,true);assert.equal(tools.find(t=>t.name==='commander_compute').annotations.readOnlyHint,false);
   }finally{await l.close();}
 });
+test('the compute tools have no limits of their own',async()=>{
+  // The owner, 30 December 2026: no made-up rules. Switchyard decides; a bound may stand here only if the hardware or one chat call sets it.
+  const allowed={gpus:8,vram_gb:1000,wait:45,lines:2000};  // GPUs of one machine, memory of one card, the time a chat waits for one call, the length of one answer
+  const l=await lab(q=>({result:{echo:q.params}}));
+  try{
+    const bounds=(o,name)=>o&&typeof o==='object'?Object.entries(o).flatMap(([k,v])=>['maximum','exclusiveMaximum','maxItems','maxLength','maxProperties'].includes(k)?[[name,k,v]]:bounds(v,name)):[];
+    for(const t of (await l.client.listTools()).tools.filter(t=>/^commander_compute(_results)?$/.test(t.name)))for(const [name,schema] of Object.entries(t.inputSchema.properties)){
+      if(['callId','device','into','code_dir','batch','id'].includes(name)){assert.ok(!bounds(schema,name).some(b=>b[1]==='maxItems'),name);continue;}
+      for(const [n,k,v] of bounds(schema,name))assert.ok(k==='maximum'&&(allowed[n]===v||v===Number.MAX_SAFE_INTEGER),`${t.name}.${n} has ${k} ${v}: who asked for it?`);
+    }
+    const many=Array.from({length:300},(_,i)=>`studio:/scratch/$USER/${'x'.repeat(320)}/${i}`),after=Array.from({length:150},(_,i)=>'b'+i);
+    const r=await l.call({callId:'big',cmd:'x'.repeat(40000),minutes:43200,pausable:true,per_gpu:40,data:many,expect:many,after});assert.ok(!r.isError,r.text.slice(0,300));
+    const p=l.seen[0].params;assert.deepEqual([p.minutes,p.per_gpu,p.data.length,p.expect.length,p.after.length,p.cmd.length],[43200,40,300,300,150,40000]);
+    const w=await l.client.callTool({name:'commander_compute_results',arguments:{batch:Array.from({length:250},(_,i)=>'b'+i),wait:1}});assert.ok(!w.isError);assert.equal(l.seen[1].params.batch.length,250);
+  }finally{await l.close();}
+});
 test('compute says clearly what is wrong',async()=>{
   let mode='refuse';const l=await lab(()=>mode==='refuse'?{error:'Syntax error in t.py, line 3'}:null);
   try{

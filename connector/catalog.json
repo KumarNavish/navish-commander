@@ -1,5 +1,5 @@
 {
-  "version": "1.10.0-rc.13",
+  "version": "1.10.0-rc.14",
   "tools": [
     {
       "name": "commander_devices",
@@ -1563,8 +1563,7 @@
           "minutes": {
             "type": "number",
             "minimum": 1,
-            "maximum": 10080,
-            "description": "Estimate for one task; a run that works goes on. For long work save checkpoints to $SY_OUT and continue when $SY_RESUME is 1."
+            "description": "Estimate for one task, up to 7 days, with pausable also more; a run that works goes on. For long work save checkpoints to $SY_OUT and continue when $SY_RESUME is 1."
           },
           "files": {
             "type": "object",
@@ -1591,20 +1590,15 @@
           },
           "compare": {
             "description": "True, or a name, when runs are compared: they get the same GPU type.",
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "string"
-              }
+            "type": [
+              "boolean",
+              "string"
             ]
           },
           "per_gpu": {
             "description": "So many small runs share one GPU; gpu_use of a test shows what fits.",
             "type": "integer",
-            "minimum": 1,
-            "maximum": 16
+            "minimum": 1
           },
           "gpus": {
             "description": "Per task; default 1, 0 for CPU work.",

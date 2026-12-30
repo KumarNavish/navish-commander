@@ -1,3 +1,9 @@
+# Runtime 1.10.0-rc.14 / personal connector 0.8.12 candidate: no limits of our own for compute
+
+- `commander_compute` and `commander_compute_results` no longer refuse what Switchyard would accept: more than 16 runs on one GPU (`per_gpu`), more than 7 days in all for a run that can pause, more than 100 entries in `data`, `expect` or `after`, more than 200 batches in one question, long commands. Switchyard knows the clusters, checks every request and says what is wrong.
+- What stays is set by the hardware or by one chat call: 8 GPUs per machine, 1000 GB of GPU memory, 45 seconds of waiting per call, 2000 lines per answer. A test refuses any other bound.
+- The hosted part is unchanged; the tools reach cloud chats from this computer.
+
 # Runtime 1.10.0-rc.13 / personal connector 0.8.12 candidate: the waiting is done by Switchyard
 
 - `commander_compute`: `after` names batches that must succeed first. The next step is sent together with the first one, starts by itself and finds the result folders in `$SY_AFTER`. `backup` allows a second run of a slow last task on a faster GPU.
